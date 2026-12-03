@@ -39,6 +39,7 @@ body{background:var(--paper);color:var(--ink);font-size:var(--fs-base);line-heig
 .card-head{font-size:12px;font-weight:700;color:var(--ink3);letter-spacing:.04em;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:6px}
 .vwrap{position:relative;background:var(--ink);border-radius:var(--r-lg);overflow:hidden;width:100%;aspect-ratio:4/3}
 .vwrap video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.vwrap.mirror video{transform:scaleX(-1)}
 .vwrap canvas.ov{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;object-fit:contain}
 /* 縦長の映像（スマホ縦持ち）: 全身が見えるよう縦長の枠にし、画面の高さの68%までに収める */
 .vwrap.portrait{width:min(100%,calc(68vh * var(--vr,0.75)));margin:0 auto}
@@ -532,7 +533,7 @@ select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:v
           <li><span class="mk">1</span><b>録画開始</b>：押すと録画が始まり、もう一度押すと止まって保存されます。最長60秒で自動的に止まります。</li>
           <li><span class="mk">2</span><b>スナップ</b>：その瞬間の姿勢を1枚だけ記録します。</li>
           <li><span class="mk">3</span><b>自動録画</b>：一人で撮るときに便利です。押すと5秒のカウントダウンのあと待機し、<b>打起</b>で録画が始まり、<b>残身</b>で自動的に止まります。次の射も続けて待機します。</li>
-          <li><span class="mk">4</span><b>カメラ</b>：インカメラと外カメラを切り替えます（起動前は「カメラを起動する」の下で選べます。最初は外カメラです）。録画中は切り替えられません。</li>
+          <li><span class="mk">4</span><b>カメラ</b>：インカメラと外カメラを切り替えます（起動前は「カメラを起動する」の下で選べます。最初は外カメラです）。録画中は切り替えられません。インカメラの映像は、ほかのカメラアプリと同じように鏡のように左右反転して表示します（解析・採点と録画した動画は反転しません）。</li>
           <li><span class="mk">5</span><b>弓力設定</b>：録画の前に、弓の強さを合わせておきます。</li>
         </ul>
         <p><b>🎞 動画ファイルを解析</b>：撮影済みの動画を読み込んで、録画と同じように採点・保存します（0.5倍速で再生しながら解析します）。セッション画面の「お手本データ」から <b>お手本動画を解析して登録</b> を選ぶと、そのままお手本になります。1人・1本の射が全身で映った動画が向いています。</p>
@@ -1796,6 +1797,9 @@ async function startCamera(keepRoi){
     phaseSM.reset();resetAngle();updatePhaseDisplay(0); // 動画解析の時刻（再生位置）が残っていると、静止時間の判定が飛ばされるため
     const stream=await openCameraStream(camFacing);
     vid.onended=null;vid.playbackRate=1;vid.removeAttribute('src');
+    // インカメラは鏡のように左右反転して表示する（実際に開いたカメラの向きで決める。分からなければ選んだ向き）
+    let tf='';try{tf=stream.getVideoTracks()[0].getSettings().facingMode||'';}catch(e){}
+    setMirror((tf||camFacing)==='user');
     vid.srcObject=stream;await new Promise(r=>vid.onloadedmetadata=r);vid.play();
     fitVideoBox();vid.onresize=fitVideoBox; // 端末を回して映像の縦横が変わったときも合わせる
     document.getElementById('vcenter').style.display='none';
@@ -1934,7 +1938,8 @@ function toggleRoiSelect(){
   L.onpointerup=e=>{
     if(!st)return;const vr=videoRect(),a=st.c,b={x:e.clientX,y:e.clientY};st=null;
     const nx=x=>clamp((x-vr.left)/vr.w,0,1),ny=y=>clamp((y-vr.top)/vr.h,0,1);
-    const x0=nx(Math.min(a.x,b.x)),x1=nx(Math.max(a.x,b.x)),y0=ny(Math.min(a.y,b.y)),y1=ny(Math.max(a.y,b.y));
+    let x0=nx(Math.min(a.x,b.x)),x1=nx(Math.max(a.x,b.x));const y0=ny(Math.min(a.y,b.y)),y1=ny(Math.max(a.y,b.y));
+    if(mirrorView&&!fileRun){const t=x0;x0=1-x1;x1=1-t;} // 鏡表示では、画面で囲んだ左右を映像の左右に戻す
     if(x1-x0<0.08||y1-y0<0.2){box.style.display='none';toast('範囲が小さすぎます。頭から足元まで囲んでください','warn');return;}
     // 少し余白をつける（弓を引くと手が範囲の外に出やすいため、左右は広めに）
     const px=(x1-x0)*0.15,py=(y1-y0)*0.05;
@@ -2122,6 +2127,22 @@ function calcMetrics(lm,ang,W,H){
   return m;
 }
 
+// ── インカメラの鏡表示 ──
+// 映像は CSS で左右反転し、骨格の重ね描きはキャンバスの座標変換で反転する（解析に使う座標そのものは反転しない）。
+// 文字まで裏返らないよう、文字だけは反転した位置に正しい向きで書く（揃えも左右入れ替えて、元と同じ側に出す）
+let mirrorView=false;
+function setMirror(on){mirrorView=!!on;const w=document.querySelector('.vwrap');if(w)w.classList.toggle('mirror',mirrorView);}
+function mirrorCtx(ctx,on,W){
+  ctx.setTransform(on?-1:1,0,0,1,on?W:0,0);
+  ctx._mir=on;ctx._mirW=W;
+  if(ctx._mirPatched)return;ctx._mirPatched=true;
+  const P=CanvasRenderingContext2D.prototype,flip={left:'right',start:'right',right:'left',end:'left',center:'center'};
+  ['fillText','strokeText'].forEach(k=>{ctx[k]=function(s,x,y,...r){
+    if(!this._mir)return P[k].call(this,s,x,y,...r);
+    this.save();this.setTransform(1,0,0,1,0,0);this.textAlign=flip[this.textAlign]||'right';
+    P[k].call(this,s,this._mirW-x,y,...r);this.restore();
+  };});
+}
 function drawVec(ctx,x1,y1,x2,y2,col,lbl,dash=false){
   const dx=x2-x1,dy=y2-y1,len=Math.sqrt(dx*dx+dy*dy);if(len<8)return;
   const ux=dx/len,uy=dy/len,hl=9;
@@ -2135,8 +2156,9 @@ function onResults(results){
   const vw=vid.videoWidth||640,vh=vid.videoHeight||480;
   if(ov.width!==vw)ov.width=vw;
   if(ov.height!==vh)ov.height=vh;
-  const ctx=ov.getContext('2d');ctx.clearRect(0,0,ov.width,ov.height);
+  const ctx=ov.getContext('2d');mirrorCtx(ctx,false,ov.width);ctx.clearRect(0,0,ov.width,ov.height);
   if(!fileRun&&!cameraActive)return; // 動画解析を終えた直後に届いた推定結果は捨てる
+  mirrorCtx(ctx,mirrorView&&!fileRun,ov.width); // インカメラは映像に合わせて重ね描きも左右反転
   if(roi){ctx.save();ctx.setLineDash([8,6]);ctx.strokeStyle='rgba(255,210,77,.9)';ctx.lineWidth=2;ctx.strokeRect(roi.x*ov.width,roi.y*ov.height,roi.w*ov.width,roi.h*ov.height);ctx.restore();}
   // 切り出した範囲で推定した座標を、映像全体の座標に戻す（以降の計算・描画はすべて映像全体の座標）
   if(results.poseLandmarks&&roiSent){const r=roiSent;results={poseLandmarks:results.poseLandmarks.map(p=>({x:r.x+p.x*r.w,y:r.y+p.y*r.h,z:(p.z||0)*r.w,visibility:p.visibility}))};}
@@ -2254,7 +2276,7 @@ async function analyzeVideoFile(file,asRef){
   const vid=document.getElementById('vid');
   try{if(mpCam)mpCam.stop();}catch(e){}
   if(vid.srcObject){vid.srcObject.getTracks().forEach(t=>t.stop());vid.srcObject=null;}
-  cameraActive=false;
+  cameraActive=false;setMirror(false); // 動画ファイルはそのままの向きで表示する
   const url=URL.createObjectURL(file);
   vid.src=url;vid.muted=true;vid.loop=false;
   try{await new Promise((ok,ng)=>{vid.onloadedmetadata=ok;vid.onerror=()=>ng(new Error('decode'));});}
