@@ -36,6 +36,7 @@ body{background:var(--paper);color:var(--ink);font-size:var(--fs-base);line-heig
 .panel.active{display:flex}
 .ls-right-col{display:flex;flex-direction:column;gap:10px;min-width:0}
 .card{background:#fff;border:1px solid var(--paper3);border-radius:var(--r-lg);padding:12px}
+.card.need{outline:3px solid #e8a030;outline-offset:2px}
 .card-head{font-size:12px;font-weight:700;color:var(--ink3);letter-spacing:.04em;margin-bottom:8px;display:flex;align-items:center;justify-content:space-between;gap:6px}
 .vwrap{position:relative;background:var(--ink);border-radius:var(--r-lg);overflow:hidden;width:100%;aspect-ratio:4/3}
 .vwrap video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
@@ -534,7 +535,7 @@ select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:v
           <li><span class="mk">2</span><b>スナップ</b>：その瞬間の姿勢を1枚だけ記録します。</li>
           <li><span class="mk">3</span><b>自動録画</b>：一人で撮るときに便利です。押すと5秒のカウントダウンのあと待機し、<b>打起</b>で録画が始まり、<b>残身</b>で自動的に止まります。次の射も続けて待機します。</li>
           <li><span class="mk">4</span><b>カメラ</b>：インカメラと外カメラを切り替えます（起動前は「カメラを起動する」の下で選べます。最初は外カメラです）。録画中は切り替えられません。インカメラの映像は、ほかのカメラアプリと同じように鏡のように左右反転して表示します（解析・採点と録画した動画は反転しません）。</li>
-          <li><span class="mk">5</span><b>弓力設定</b>：録画の前に、弓の強さを合わせておきます。</li>
+          <li><span class="mk">5</span><b>弓力設定</b>：録画の前に、弓の強さを合わせておきます。弓力を選ぶまでは録画（自動録画を含む）を始められません。スライダーを動かすか、今の値でよければ「決定」を押してください。選んだ弓力は次回も使われます。</li>
         </ul>
         <p><b>🎞 動画ファイルを解析</b>：撮影済みの動画を読み込んで、録画と同じように採点・保存します（0.5倍速で再生しながら解析します）。セッション画面の「お手本データ」から <b>お手本動画を解析して登録</b> を選ぶと、そのままお手本になります。1人・1本の射が全身で映った動画が向いています。</p>
         <p class="help-note">計測できたフレームがない録画は、保存されません。全身が映っているか確認してから録画してください。</p>
@@ -644,6 +645,7 @@ select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:v
             <input type="range" id="bowStrengthPre" min="5" max="30" value="14" step="1" style="width:140px;accent-color:var(--blue)" oninput="updateBowStrength(this.value)" aria-label="弓力（kg）">
             <span id="bowStrValPre" style="font-weight:700;min-width:40px">14kg</span>
           </label>
+          <button class="btn sm" id="bowOkPre" onclick="confirmBow('bowStrengthPre')" style="display:none;margin-top:6px">この弓力で決定（録画の前に必要）</button>
           <button class="btn sm" id="fileBtn" onclick="pickVideoFile(false)" disabled style="margin-top:10px">🎞 動画ファイルを解析</button>
         </div>
       </div>
@@ -729,6 +731,7 @@ select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:v
               style="flex:1;accent-color:var(--blue)"
               oninput="updateBowStrength(this.value)">
             <span style="font-size:13px;font-weight:700;color:var(--blue);min-width:40px" id="bowStrVal">14kg</span>
+            <button class="btn sm" id="bowOk" onclick="confirmBow('bowStrength')" style="display:none">決定</button>
           </div>
           <div style="font-size:12px;color:var(--ink3);margin-top:4px">&#30952;&#20363;&#65306;&#21021;&#24515;&#32773;5&#65374;10kg&#12288;&#19968;&#33324;14&#65374;18kg&#12288;&#19978;&#32026;20kg&#20197;&#19978;</div>
         </div>
@@ -1271,19 +1274,38 @@ async function switchUser(id){
   setTimeout(()=>document.getElementById('topStatus').textContent=sessions.length+'件読込済',2000);
 }
 
-let bowStrengthKg=14;
+let bowStrengthKg=14,bowChosen=false;
 // 弓力はカメラ起動前の画面と下の設定カードの両方で変えられる。値は端末に覚えておき、次回も使う
+// 弓力は押手・引手の推定N（ニュートン）の元になるため、選ぶまで録画を始められない（既定の14kgのまま記録されるのを防ぐ）。
+// スライダーを動かすか「決定」を押すと選んだことになる（14kgのままでよい人は「決定」を押す）
 function updateBowStrength(v){
   v=clampBow(v);
-  bowStrengthKg=v;
-  document.getElementById('bowStrVal').textContent=v+'kg';
-  document.getElementById('bowStrengthLbl').textContent=v+'kg設定済';
+  bowStrengthKg=v;bowChosen=true;
   ['bowStrength','bowStrengthPre'].forEach(id=>{const e=document.getElementById(id);if(e&&String(e.value)!==String(v))e.value=v;});
-  const pv=document.getElementById('bowStrValPre');if(pv)pv.textContent=v+'kg';
   try{localStorage.setItem('kyudoBowKg',String(v));}catch(e){}
+  refreshBowUi();
+}
+function refreshBowUi(){
+  const v=bowStrengthKg,t=bowChosen?v+'kg':'未選択';
+  document.getElementById('bowStrVal').textContent=t;
+  const pv=document.getElementById('bowStrValPre');if(pv)pv.textContent=t;
+  document.getElementById('bowStrengthLbl').textContent=bowChosen?v+'kg設定済':'未選択（録画の前に選んでください）';
+  ['bowOk','bowOkPre'].forEach(id=>{const b=document.getElementById(id);if(b)b.style.display=bowChosen?'none':'';});
+}
+function confirmBow(id){const e=document.getElementById(id);updateBowStrength(e?e.value:bowStrengthKg);toast('弓力を'+bowStrengthKg+'kgにしました','ok');}
+// 録画（手動・自動）を始める前に呼ぶ。弓力を選んでいなければ案内して止める
+function requireBow(){
+  if(bowChosen)return true;
+  toast('録画の前に弓力（kg）を選んでください。スライダーで合わせるか「決定」を押してください','warn',6000);
+  const pre=document.getElementById('vcenter'),c=document.getElementById('bowSettingCard');
+  const tgt=pre&&pre.style.display!=='none'?document.getElementById('bowStrengthPre'):c;
+  if(c){c.classList.add('need');setTimeout(()=>c.classList.remove('need'),3000);}
+  try{tgt&&tgt.scrollIntoView({behavior:'smooth',block:'center'});}catch(e){}
+  return false;
 }
 function clampBow(v){v=parseInt(v);return isFinite(v)?Math.max(5,Math.min(30,v)):14;}
 try{const b=localStorage.getItem('kyudoBowKg');if(b)updateBowStrength(b);}catch(e){}
+refreshBowUi();
 
 // ═══════════════════════════════════════════
 // 解析パラメータ（すべて暫定値・未較正）
@@ -2410,6 +2432,7 @@ function cancelAuto(){clearInterval(autoRec.timer);autoRec.timer=null;autoRec.on
 function toggleAutoRec(){
   if(autoRec.on||autoRec.timer){cancelAuto();return;}
   if(!cameraActive){toast('先にカメラを起動してください','warn');return;}
+  if(!requireBow())return;
   unlockAudio();
   let n=TH.autoCountdown;setAutoBtn(true);setAutoStatus('構えの位置へ… '+n);beep('tick');
   autoRec.timer=setInterval(()=>{
@@ -2470,6 +2493,7 @@ async function switchCamera(){
 function toggleRecord(){
   if(fileRun){toast('動画の解析中は録画できません','warn');return;}
   if(!isRec&&!lastLm){toast('カメラを起動してから録画してください','warn');return;}
+  if(!isRec&&!requireBow())return;
   if(isRec){
     isRec=false;clearInterval(recInterval);
     document.getElementById('btnRec').textContent='● 録画開始';document.getElementById('btnRec').className='btn primary';
