@@ -555,7 +555,7 @@ select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:v
           <li><span class="mk">1</span>各行に、撮影時間、撮影角度、スコアが表示されます。録画に動画があれば <b>「▶ 再生」</b>（またはサムネイル）からその場で再生できます。</li>
           <li>動画の再生中に文字を入力して <b>「追加」</b> を押すと、その場面にメモを付けられます。動画の下のバーを押すと、好きな位置へ移動します。</li>
           <li>「削」で、その録画を削除します。</li>
-          <li><span class="mk">2</span><b>弱点フィードバック</b>：一覧の下の選択欄で射を選ぶと、八節ごとの弱点が表示されます。</li>
+          <li><span class="mk">2</span><b>弱点フィードバック</b>：一覧の下の選択欄で射を選ぶと、八節ごとの弱点が表示されます。肩がすくむ癖など、体への負担が報告されている癖には「体への負担」の注意も出ます（けがの判定ではありません）。</li>
           <li><b>お手本にする</b>：上手な人の射をお手本として登録できます。比較の基準に使えます。</li>
         </ul>
         <p class="help-note">動画を再生できない場合は、末尾の「困ったとき」を見てください。</p>
@@ -1618,7 +1618,9 @@ function flatLm(lm){
 // 重大度 sev は 1 で「要改善ライン」程度。基準値は暫定（お手本データで較正できる）。
 const WEAK_RULES=[
   {id:'shoulder',ph:[0,1,2,3,4,5,7],k:'sh',sev:(v,c)=>v>c.shoulderWarn?(v-c.shoulderWarn)/Math.max(0.1,c.shoulderBad-c.shoulderWarn):0,
-   text:(v,p)=>PHASES[p]+'で両肩の高さがずれています（'+v.toFixed(1)+'%）',tip:'肩甲骨を下げ、両肩を水平に保つ。引き手側の肩が上がっていないか確認する'},
+   text:(v,p)=>PHASES[p]+'で両肩の高さがずれています（'+v.toFixed(1)+'%）',tip:'肩甲骨を下げ、両肩を水平に保つ。引き手側の肩が上がっていないか確認する',
+   // 体への負担の注意（調査: 研究の裏付けがあるのはこの癖だけ。洋弓の研究で、肩がすくみ首〜肩の筋肉が働きすぎる人ほど肩の痛みが多いという関連が報告されている。因果は未確認なので断定しない）
+   care:'肩がすくむ癖が続くと、肩まわり（首から肩にかけての筋肉）に負担が集まりやすいという報告があります（洋弓の研究）。痛みが続くときは練習量を減らし、医療機関に相談してください。'},
   {id:'hip',ph:[0,1,2,5],k:'hip',sev:(v,c)=>v>c.hip?(v-c.hip)/Math.max(0.1,c.hip):0,
    text:(v,p)=>PHASES[p]+'で腰の高さがずれています（'+v.toFixed(1)+'%）',tip:'両足に均等に体重を乗せ、腰を水平に据える'},
   // 捩れ・背骨は奥行き推定に頼る参考値。重大度を下げ、文に（参考値）と付ける
@@ -1662,7 +1664,7 @@ function analyzeWeakness(sess,crit){
   WEAK_RULES.forEach(r=>r.ph.forEach(p=>{
     const o=pm[p];if(!o||o.n<3||o.m[r.k]==null)return;
     const v=r.abs?Math.abs(o.m[r.k]):o.m[r.k],sev=r.sev(v,crit);
-    if(sev>0)res.findings.push(r.ref?{id:r.id,phase:p,sev:sev*0.3,text:r.text(v,p)+'（参考値: 奥行きの推定に頼るため誤差が大きい）',tip:r.tip}:{id:r.id,phase:p,sev,text:r.text(v,p),tip:r.tip});
+    if(sev>0)res.findings.push(r.ref?{id:r.id,phase:p,sev:sev*0.3,text:r.text(v,p)+'（参考値: 奥行きの推定に頼るため誤差が大きい）',tip:r.tip}:{id:r.id,phase:p,sev,text:r.text(v,p),tip:r.tip,care:r.care});
   }));
   // 打起しの高さ（打起の区間で一番高くなった位置）
   const se=sess.series,rhs=(se.rh||[]).filter((v,i)=>v!=null&&se.ph[i]===3);
@@ -2622,11 +2624,14 @@ function renderWeak(){
   const key=f=>f.id+':'+f.phase,cnt={};
   tg.slice(Math.max(0,idx-2),idx+1).forEach(s=>analyzeWeakness(s).findings.forEach(f=>{cnt[key(f)]=(cnt[key(f)]||0)+1;}));
   const top=r.findings.slice(0,3);
-  let h=top.length?top.map(f=>'<div class="fb-item"><div class="dot '+(f.sev>=1?'bad':'warn')+'"></div><div><div class="fb-text">'+esc(f.text)+(cnt[key(f)]>=2?' <span class="demo-pill">繰り返し</span>':'')+'</div><div style="font-size:12px;color:var(--ink3)">'+esc(f.tip)+'</div></div></div>').join('')
+  const careShown=new Set(); // 同じ「体への負担」の注意は1回だけ出す（同じ癖が複数の節で出ても繰り返さない）
+  let h=top.length?top.map(f=>'<div class="fb-item"><div class="dot '+(f.sev>=1?'bad':'warn')+'"></div><div><div class="fb-text">'+esc(f.text)+(cnt[key(f)]>=2?' <span class="demo-pill">繰り返し</span>':'')+'</div><div style="font-size:12px;color:var(--ink3)">'+esc(f.tip)+'</div>'+(f.care&&!careShown.has(f.care)&&careShown.add(f.care)?'<div style="font-size:12px;color:var(--amber);margin-top:2px">体への負担：'+esc(f.care)+'</div>':'')+'</div></div>').join('')
     :'<div class="fb-item"><div class="dot ok"></div><div><div class="fb-text">評価できた局面は基準の範囲内です</div></div></div>';
   if(top.length)h+='<div style="margin-top:8px;padding:8px;border-radius:8px;background:var(--blue-l);font-size:12px"><strong>次の練習で意識すること</strong><br>'+esc(top[0].tip)+'</div>';
   if(r.notEvaluated.length)h+='<div style="font-size:12px;color:var(--ink3);margin-top:6px">判定できなかった局面（フレーム不足）: '+r.notEvaluated.map(esc).join('・')+'</div>';
   h+='<div style="font-size:12px;color:var(--ink3);margin-top:4px">基準: '+(TH.calibrated?'お手本で較正（'+esc(TH.calibrated)+'）':'暫定（未較正）')+'</div>';
+  // 体を守るための共通の注意（弓道の調査では、痛みの主な誘因は射癖ではなく練習量・強すぎる弓・準備運動の不足とされている。富沢ら1971、綾部ら1987）
+  h+='<div style="font-size:12px;color:var(--ink3);margin-top:6px;padding:8px;border-radius:8px;background:var(--paper2);line-height:1.6"><strong>体を守るために</strong>：弓道では肩・腰・手や指・肘・首に痛みが出やすいと報告されています。主な原因は、矢数の多さ・強すぎる弓・準備運動の不足とされています。弓力と練習量を見直し、準備運動をしてください。痛みが続くときは医療機関に相談してください。このアプリは姿勢の位置を見ているだけで、体への負担やけがを判定するものではありません。</div>';
   body.innerHTML=h;
 }
 function toggleReference(id){
