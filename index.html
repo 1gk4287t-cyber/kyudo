@@ -4,6 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes, viewport-fit=cover">
 <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<!-- 読み込めるものを、このサイトと CDN（cdn.jsdelivr.net）だけに絞る。万一エスケープ漏れがあっても、外部のスクリプトの読込・外部へのデータ送信・<base> の書き換えを防ぐ。
+     'unsafe-inline' はボタンの onclick などインラインのコードが多いため、'unsafe-eval' は MediaPipe の WebAssembly を古い Safari（'wasm-unsafe-eval' 未対応）でも動かすために必要 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' https://cdn.jsdelivr.net blob:; connect-src 'self' https://cdn.jsdelivr.net blob: data:; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#0f1419">
 <meta name="mobile-web-app-capable" content="yes">
@@ -847,9 +850,13 @@ function esc(v){
 const NUM=v=>{const n=typeof v==='number'?v:typeof v==='string'&&v.trim()!==''?Number(v):NaN;return isFinite(n)?n:null;};
 const STR=(v,max)=>v==null?'':String(v).slice(0,max||200);
 const SAN_PHASES=8;
+// 記録が持つ欄。これ以外の欄は取り込み・読込のときに捨てる（以前は知らない欄もそのまま保存していた）
+const SESSION_KEYS=['id','ts','name','time','angle','userId','duration','frames','bowKg','aspect','scoreBasis','isReference','isDemo','thumb','videoBlob',
+  'metrics','phaseScores','timeline','series','lm','lmFrames','scoreVer','thresholds','annotations','analysisVer','rescored'];
 function sanitizeSession(s){
   if(!s||typeof s!=='object')return null;
-  const o=Object.assign({},s);
+  const o={};SESSION_KEYS.forEach(k=>{if(Object.prototype.hasOwnProperty.call(s,k))o[k]=s[k];});
+  o.analysisVer=NUM(s.analysisVer)??undefined;o.rescored=!!s.rescored;
   o.id=NUM(s.id);if(o.id==null)return null;
   o.ts=NUM(s.ts)??o.id;
   o.name=STR(s.name,120);o.time=STR(s.time,40);o.angle=STR(s.angle,40);if(s.userId!=null)o.userId=STR(s.userId,80);
@@ -1180,7 +1187,7 @@ async function driveDownload(){
       // ユーザーをマージ
       if(data.users){
         for(const u of data.users){
-          if(u&&u.id&&!userList.find(x=>x.id===u.id)){const uu={id:STR(u.id,80),name:STR(u.name,60),created:NUM(u.created)??Date.now(),colorIdx:NUM(u.colorIdx)??0};userList.push(uu);await dbPutUser(uu);}
+          if(u&&u.id&&!userList.find(x=>x.id===u.id)){const uu={id:STR(u.id,80),name:STR(u.name,60),created:NUM(u.created)??Date.now(),colorIdx:Math.max(0,Math.floor(NUM(u.colorIdx)??0))};userList.push(uu);await dbPutUser(uu);}
         }
       }
       driveProgress(60);
@@ -1268,7 +1275,8 @@ let currentUserName='デフォルト';
 let userList=[];
 const USER_COLORS=['#1a56a0','#1a6b3a','#8a5a00','#8b1a1a','#5b1a8b','#0e6b6b'];
 
-function userColor(idx){return USER_COLORS[idx%USER_COLORS.length];}
+// 取り込んだデータの colorIdx が負の数・小数・数でないときも色が決まるようにする（以前は undefined になっていた）
+function userColor(idx){const n=USER_COLORS.length,i=Math.floor(Number(idx))||0;return USER_COLORS[((i%n)+n)%n];}
 function userInitial(name){return name?String(name).charAt(0).toUpperCase():'?';}
 
 async function loadUsers(){
@@ -1906,8 +1914,13 @@ async function initMP(){
   document.getElementById('topStatus').textContent='準備完了';
 }
 
+// カメラを開いている途中か（起動ボタンの連打で getUserMedia が2回走り、最初のカメラが止められずフレームループが2本動いていた）
+let camStarting=false;
 async function startCamera(keepRoi){
   unlockAudio(); // iOS はボタン操作の中でしか音を鳴らせるようにできない
+  if(camStarting)return;
+  const sb=document.getElementById('startBtn');
+  camStarting=true;if(sb)sb.disabled=true;
   try{
     const vid=document.getElementById('vid');
     if(fileRun){toast('動画の解析が終わるまでお待ちください','warn');return;}
@@ -1938,21 +1951,35 @@ async function startCamera(keepRoi){
       const cand=['video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'].filter(t=>MediaRecorder.isTypeSupported(t));
       const probe=document.createElement('video'),playable=t=>probe.canPlayType(t.split(';')[0])!=='';
       const supported=cand.find(playable)||cand[0]||'';
-      mediaRecorder=new MediaRecorder(stream,supported?{mimeType:supported}:{});
-      mediaRecorder.ondataavailable=e=>{if(e.data&&e.data.size>0)recordedChunks.push(e.data);};
-      mediaRecorder.onstop=()=>{
-        const mime=mediaRecorder.mimeType||'video/webm';
+      // onstop の中ではこのレコーダー自身を見る（グローバルの mediaRecorder はカメラを開き直すと新しい方に変わっている）
+      const rec=new MediaRecorder(stream,supported?{mimeType:supported}:{});
+      mediaRecorder=rec;
+      rec.ondataavailable=e=>{if(e.data&&e.data.size>0)recordedChunks.push(e.data);};
+      rec.onstop=()=>{
+        const mime=rec.mimeType||'video/webm';
         const blob=new Blob(recordedChunks,{type:mime});
-        currentVideoUrl=URL.createObjectURL(blob);
         recordedChunks=[];
-        if(pendingSaveSession){const cb=pendingSaveSession;pendingSaveSession=null;cb(currentVideoUrl);}
+        if(pendingSaveSession){
+          currentVideoUrl=URL.createObjectURL(blob);
+          const cb=pendingSaveSession;pendingSaveSession=null;cb(currentVideoUrl);
+        }else currentVideoUrl=null; // 保存しない録画（計測コマが0件）は URL を作らない（作ると解放されずメモリに残っていた）
       };
     }catch(ex){console.warn('動画録画不可',ex);}
     keepAwake();
   }catch(e){
     if(e&&e.name==='NotAllowedError')toast('カメラへのアクセスが拒否されました。\nブラウザの設定でカメラを許可してください。','err');
     else toast('カメラを起動できませんでした（'+((e&&(e.name||e.message))||'不明なエラー')+'）','err');
+  }finally{
+    camStarting=false;if(sb)sb.disabled=false;
   }
+}
+// 動画ファイルの解析が終わったら、起動前の画面（カメラを起動するボタン）に戻す。
+// 以前は録画ボタンだけが残り、押すと「カメラを起動してから」と出て、カメラに戻るにはカメラ切替を2回押すしかなかった
+function showCameraPrompt(title){
+  const vc=document.getElementById('vcenter');if(vc)vc.style.display='';
+  const t=document.getElementById('vcTitle');if(t)t.textContent=title;
+  ['ovRow','recControls'].forEach(id=>{const el=document.getElementById(id);if(el)el.style.display='none';});
+  const lbl=document.getElementById('vlbl');if(lbl){lbl.textContent='停止中';lbl.className='vlbl';}
 }
 
 // 指定した向き（environment=外カメラ / user=インカメラ）のカメラを開く。
@@ -2376,6 +2403,7 @@ function finishVideoFile(reason){
   const ov=document.getElementById('liveOv');if(ov)ov.getContext('2d').clearRect(0,0,ov.width,ov.height);
   setFileUi(false);
   setAutoStatus('');document.getElementById('topStatus').textContent='準備完了';
+  showCameraPrompt(reason==='end'?'動画の解析が終わりました。続けて撮るときはカメラを起動してください':'カメラを起動するか、別の動画を選んでください');
   if(reason==='cancel'||reason==='playfail'){if(reason==='cancel')toast('動画の解析を中止しました','warn');URL.revokeObjectURL(run.url);return;}
   if(reason==='error'||reason==='stall'){
     toast(reason==='stall'?'動画の再生が止まったため解析を中止しました（記録は保存していません）':'動画の途中で読み込みエラーが起きたため解析を中止しました（記録は保存していません）','err',6000);
@@ -2460,30 +2488,33 @@ function updateLiveUI(m,ang){
   document.getElementById('scoreNum').textContent=liveScore==null?'–':liveScore;
   document.getElementById('scoreRing').setAttribute('stroke-dashoffset',138.2*(1-(liveScore||0)/100));
   const rows=[];
-  if(m.shoulderDiff!=null)rows.push({l:'肩の水平度',v:m.shoulderDiff.toFixed(1)+'%',cls:m.shoulderDiff<1.5?'c-good':m.shoulderDiff<3?'c-warn':'c-bad'});
-  if(m.hipDiff!=null)rows.push({l:'腰の安定度',v:m.hipDiff.toFixed(1)+'%',cls:m.hipDiff<1.5?'c-good':m.hipDiff<3?'c-warn':'c-bad'});
+  // 色分けと指摘のしきい値は採点と同じ基準（TH.crit）を使う。お手本で較正したら表示にも反映される（以前は数値を直書きしていて、較正しても色や文言が変わらなかった）
+  const c=TH.crit;
+  if(m.shoulderDiff!=null)rows.push({l:'肩の水平度',v:m.shoulderDiff.toFixed(1)+'%',cls:m.shoulderDiff<=c.shoulderWarn?'c-good':m.shoulderDiff<=c.shoulderBad?'c-warn':'c-bad'});
+  if(m.hipDiff!=null)rows.push({l:'腰の安定度',v:m.hipDiff.toFixed(1)+'%',cls:m.hipDiff<=c.hip?'c-good':m.hipDiff<=c.hip*1.5?'c-warn':'c-bad'});
   const armRef=m.armScored===false; // 真横など: 押手の肘・伸びは奥行き頼みの参考値（採点しない）
-  if(m.lElb!=null)rows.push({l:armRef?'弓手肘角度[参考]':'弓手肘角度',v:Math.round(m.lElb)+'°',cls:m.lElb>150&&m.lElb<176?'c-good':'c-warn'});
+  const elbOk=m.lElb!=null&&m.lElb>=c.elbMin&&m.lElb<=c.elbMax;
+  if(m.lElb!=null)rows.push({l:armRef?'弓手肘角度[参考]':'弓手肘角度',v:Math.round(m.lElb)+'°',cls:elbOk?'c-good':'c-warn'});
   if((ang.key==='front'||ang.key==='back')&&m.ex.headTilt!=null)rows.push({l:'頭の傾き',v:Math.abs(m.ex.headTilt).toFixed(1)+'%',cls:Math.abs(m.ex.headTilt)<2?'c-good':Math.abs(m.ex.headTilt)<4?'c-warn':'c-bad'});
   if(ang.key==='side'&&m.ex.drawDepth!=null)rows.push({l:'引き幅(2D)',v:m.ex.drawDepth+'%',cls:m.ex.drawDepth>25?'c-good':m.ex.drawDepth>15?'c-warn':'c-bad'});
   // 3D指標を常時表示
   if(m.drawDepth3D!=null)rows.push({l:'引き幅[3D]',v:m.drawDepth3D+'%',cls:m.drawDepth3D>110?'c-good':m.drawDepth3D>80?'c-warn':'c-bad'});
-  if(m.torsoTwist!=null)rows.push({l:'体の捩れ[参考]',v:m.torsoTwist.toFixed(1)+'°',cls:m.torsoTwist<10?'c-good':m.torsoTwist<20?'c-warn':'c-bad'});
-  if(m.pushExtend!=null)rows.push({l:armRef?'押手伸び[参考]':'押手伸び[3D]',v:m.pushExtend+'%',cls:m.pushExtend>=TH.crit.pushExtend?'c-good':m.pushExtend>=TH.crit.pushExtend-6?'c-warn':'c-bad'});
+  if(m.torsoTwist!=null)rows.push({l:'体の捩れ[参考]',v:m.torsoTwist.toFixed(1)+'°',cls:m.torsoTwist<c.twist/2?'c-good':m.torsoTwist<=c.twist?'c-warn':'c-bad'});
+  if(m.pushExtend!=null)rows.push({l:armRef?'押手伸び[参考]':'押手伸び[3D]',v:m.pushExtend+'%',cls:m.pushExtend>=c.pushExtend?'c-good':m.pushExtend>=c.pushExtend-6?'c-warn':'c-bad'});
   if(m.pullExtend!=null)rows.push({l:'引手伸び[3D]',v:m.pullExtend+'%',cls:m.pullExtend>=88?'c-good':m.pullExtend>=78?'c-warn':'c-bad'});
-  if(m.spineForward!=null)rows.push({l:'背骨前後[参考]',v:(m.spineForward>0?'+':'')+m.spineForward+'°',cls:Math.abs(m.spineForward)<8?'c-good':Math.abs(m.spineForward)<15?'c-warn':'c-bad'});
+  if(m.spineForward!=null)rows.push({l:'背骨前後[参考]',v:(m.spineForward>0?'+':'')+m.spineForward+'°',cls:Math.abs(m.spineForward)<c.spine/2?'c-good':Math.abs(m.spineForward)<=c.spine?'c-warn':'c-bad'});
   document.getElementById('postureMetrics').innerHTML=rows.map(r=>'<div class="mrow"><span class="mlb">'+r.l+'</span><span class="mv '+r.cls+'">'+r.v+'</span></div>').join('')+(m.disabled.length?'<div class="mrow"><span class="mlb" style="font-size:11px;color:var(--ink3)">この撮影角度では無効: '+m.disabled.join('・')+'</span></div>':'');
   const fbs=[];
-  if(m.shoulderDiff!=null&&m.shoulderDiff>3)fbs.push({d:'bad',t:'肩のずれが大きいです（'+m.shoulderDiff.toFixed(1)+'%）'});
-  else if(m.shoulderDiff!=null&&m.shoulderDiff>1.5)fbs.push({d:'warn',t:'肩が若干傾いています（'+m.shoulderDiff.toFixed(1)+'%）'});
+  if(m.shoulderDiff!=null&&m.shoulderDiff>c.shoulderBad)fbs.push({d:'bad',t:'肩のずれが大きいです（'+m.shoulderDiff.toFixed(1)+'%）'});
+  else if(m.shoulderDiff!=null&&m.shoulderDiff>c.shoulderWarn)fbs.push({d:'warn',t:'肩が若干傾いています（'+m.shoulderDiff.toFixed(1)+'%）'});
   else if(m.shoulderDiff!=null)fbs.push({d:'ok',t:'肩の水平度は良好です'});
-  if(m.downN>30)fbs.push({d:'warn',t:'押手が肩より下がっています（肩幅比'+Math.round(m.downN)+'%）'});
-  if(!armRef&&m.lElb&&(m.lElb<150||m.lElb>176))fbs.push({d:'warn',t:'弓手肘（'+Math.round(m.lElb)+'°）を確認してください'});
+  if(m.downN>c.down)fbs.push({d:'warn',t:'押手が肩より下がっています（肩幅比'+Math.round(m.downN)+'%）'});
+  if(!armRef&&m.lElb!=null&&!elbOk)fbs.push({d:'warn',t:'弓手肘（'+Math.round(m.lElb)+'°）を確認してください'});
   // 3Dフィードバック
-  if(m.torsoTwist!=null&&m.torsoTwist>20)fbs.push({d:'warn',t:'体の捩れが大きいかもしれません（'+m.torsoTwist.toFixed(1)+'°・参考値）—胴造を確認してください'});
-  if(!armRef&&m.pushExtend!=null&&m.pushExtend<TH.crit.pushExtend)fbs.push({d:'warn',t:'押手が十分伸びていません（'+m.pushExtend+'%）—肘をしっかり伸ばしましょう'});
+  if(m.torsoTwist!=null&&m.torsoTwist>c.twist)fbs.push({d:'warn',t:'体の捩れが大きいかもしれません（'+m.torsoTwist.toFixed(1)+'°・参考値）—胴造を確認してください'});
+  if(!armRef&&m.pushExtend!=null&&m.pushExtend<c.pushExtend)fbs.push({d:'warn',t:'押手が十分伸びていません（'+m.pushExtend+'%）—肘をしっかり伸ばしましょう'});
   if(m.drawDepth3D!=null&&m.drawDepth3D>110)fbs.push({d:'ok',t:'3D引き幅が十分あります（'+m.drawDepth3D+'%）'});
-  if(m.spineForward!=null&&Math.abs(m.spineForward)>15)fbs.push({d:'warn',t:'背骨の前後傾きが大きいかもしれません（'+m.spineForward+'°・参考値）'});
+  if(m.spineForward!=null&&Math.abs(m.spineForward)>c.spine)fbs.push({d:'warn',t:'背骨の前後傾きが大きいかもしれません（'+m.spineForward+'°・参考値）'});
   if(!fbs.length)fbs.push({d:'ok',t:ang.label+'から解析中 — 有効な指標はすべて良好です'});
   document.getElementById('fbList').innerHTML=fbs.map(f=>'<div class="fb-item"><div class="dot '+f.d+'"></div><div><div class="fb-text">'+f.t+'</div></div></div>').join('');
 }
@@ -2985,7 +3016,7 @@ function annoRender(){
   if(!sessId)return;
   const items=annoGetAll(sessId);
   const vid=document.getElementById('modalVideo');
-  const dur=vid.duration||0;
+  const dur=isFinite(vid.duration)?vid.duration:0;
   const tl=document.getElementById('annoTimeline');
   // 既存マーカーを削除
   tl.querySelectorAll('.anno-marker').forEach(m=>m.remove());
@@ -3052,7 +3083,7 @@ function annoJump(t){
 function annoSeek(e){
   const tl=document.getElementById('annoTimeline');
   const vid=document.getElementById('modalVideo');
-  if(!vid.duration)return;
+  if(!vid.duration||!isFinite(vid.duration))return;
   const rect=tl.getBoundingClientRect();
   const pct=(e.clientX-rect.left)/rect.width;
   vid.currentTime=Math.max(0,Math.min(vid.duration,pct*vid.duration));
@@ -3062,7 +3093,7 @@ function annoSeekTouch(e){
   e.preventDefault();
   const tl=document.getElementById('annoTimeline');
   const vid=document.getElementById('modalVideo');
-  if(!vid.duration||!e.changedTouches.length)return;
+  if(!vid.duration||!isFinite(vid.duration)||!e.changedTouches.length)return;
   const rect=tl.getBoundingClientRect();
   const pct=(e.changedTouches[0].clientX-rect.left)/rect.width;
   vid.currentTime=Math.max(0,Math.min(vid.duration,pct*vid.duration));
@@ -3070,7 +3101,7 @@ function annoSeekTouch(e){
 
 function annoTick(){
   const vid=document.getElementById('modalVideo');
-  if(!vid||!vid.duration)return;
+  if(!vid||!vid.duration||!isFinite(vid.duration))return;
   const pct=(vid.currentTime/vid.duration)*100;
   const ph=document.getElementById('annoPlayhead');
   const pr=document.getElementById('annoProgress');
@@ -3120,11 +3151,15 @@ function openVideoModal(sessId){
   // カラーボタン初期化
   annoInitColors();
   // 動画メタ読込後にアノテーション描画
-  vid.onloadedmetadata=()=>{
+  vid.onloadedmetadata=async()=>{
+    // 古い Android Chrome の録画（webm）は長さが Infinity になり、メモの位置が 0% に集まりタイムラインのシークも効かなかった。
+    // 末尾へシークして本当の長さを求めてから描く
+    if(!isFinite(vid.duration)){try{vid.pause();}catch(e){}await fixDuration(vid);const p2=vid.play();if(p2&&p2.catch)p2.catch(()=>{});}
     annoRender();
     cancelAnimationFrame(annoRAF);
     annoTick();
   };
+  vid.ondurationchange=()=>{if(isFinite(vid.duration))annoRender();};
   // Enterキーで追加
   const inp=document.getElementById('annoInput');
   inp.onkeydown=e=>{if(e.key==='Enter'){annoAdd();}};

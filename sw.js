@@ -19,6 +19,8 @@ const PREFETCH=[
 ];
 // 1ファイルの取り込みにかける上限。電波が弱く止まったファイルは飛ばし（使ったときにキャッシュされる）、更新そのものは止めない
 const PREFETCH_TIMEOUT_MS=20000;
+// 同じオリジン（アプリ本体）をネットワークから待つ上限。キャッシュがあればこれを過ぎるとキャッシュで開く
+const NET_TIMEOUT_MS=4000;
 function prefetchOne(c,u){
   // すでにキャッシュにあれば取り直さない（URL にバージョンが入っているので、同じ URL なら中身も同じ。更新のたびに数MBを落とし直さない）
   return c.match(u).then(hit=>{
@@ -48,12 +50,25 @@ self.addEventListener('fetch',e=>{
   if(req.method!=='GET')return;
   const u=new URL(req.url),cdn=u.hostname==='cdn.jsdelivr.net';
   if(!cdn&&u.origin!==location.origin)return;
+  // キャッシュを先に返したときも、取り直しが終わるまで SW を止めないよう、取り直しの完了を待たせる
+  let netDone;e.waitUntil(new Promise(r=>{netDone=r;}));
   e.respondWith((async()=>{
     const cache=await caches.open(CACHE),hit=await cache.match(req);
-    if(cdn&&hit)return hit;
+    if(cdn&&hit){netDone();return hit;}
+    // ネットワーク優先。ただし手元にキャッシュがあるときは、電波が弱くて NET_TIMEOUT_MS 以内に返ってこなければキャッシュを返す
+    // （道場のつながりにくい Wi-Fi で起動が長く止まっていた）。取り直しはそのまま続け、届いたらキャッシュを新しくする
+    // 応答はキャッシュへの書き込みを待たずに返す（書き込みは裏で続け、終わったら netDone）
+    const net=fetch(req).then(res=>{
+      if(res&&(res.ok||res.type==='opaque'))cache.put(req,res.clone()).catch(()=>{}).then(netDone);
+      else netDone();
+      return res;
+    },err=>{netDone();throw err;});
     try{
-      const res=await fetch(req);
-      if(res&&(res.ok||res.type==='opaque'))cache.put(req,res.clone());
+      if(!hit)return await net;
+      let tm;
+      const slow=new Promise(r=>{tm=setTimeout(()=>r(hit),NET_TIMEOUT_MS);});
+      const res=await Promise.race([net,slow]);
+      clearTimeout(tm);
       return res;
     }catch(err){
       if(hit)return hit;
