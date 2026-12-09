@@ -886,7 +886,10 @@ function sanitizeSession(s){
      sessions  - セッションメタデータ（videoBlob含む）
      users     - ユーザー
 ═══════════════════════════════════════════════ */
-const DB_NAME='KyudoDB', DB_VER=2, STORE='sessions', USER_STORE='users';
+// v3: 骨格の生データ（lm。1射で数万個の数値）を記録本体から LM_STORE に分けた。
+// 以前は起動のたびに全記録の lm を読み込んでメモリに持ち続け、使い込むほど起動が遅く、iPhone ではタブが落ちるおそれがあった。
+// lm は重ね合わせ・会のぶれ・書き出しで、その記録を見るときだけ読む（ensureLm）
+const DB_NAME='KyudoDB', DB_VER=3, STORE='sessions', USER_STORE='users', LM_STORE='landmarks';
 let _db=null;
 
 function openDB(){
@@ -894,15 +897,68 @@ function openDB(){
     if(_db){res(_db);return;}
     const req=indexedDB.open(DB_NAME,DB_VER);
     req.onupgradeneeded=e=>{
-      const db=e.target.result;
+      const db=e.target.result,tx=e.target.transaction;
       if(!db.objectStoreNames.contains(STORE))
         db.createObjectStore(STORE,{keyPath:'id'});
       if(!db.objectStoreNames.contains(USER_STORE))
         db.createObjectStore(USER_STORE,{keyPath:'id'});
+      if(!db.objectStoreNames.contains(LM_STORE))
+        db.createObjectStore(LM_STORE,{keyPath:'id'});
+      // v2 以前の記録: lm を LM_STORE へ移す（1件ずつカーソルで移すので、全件を一度にメモリへ載せない）
+      if(e.oldVersion>0&&e.oldVersion<3){
+        const ss=tx.objectStore(STORE),ls=tx.objectStore(LM_STORE);
+        ss.openCursor().onsuccess=ev=>{
+          const c=ev.target.result;if(!c)return;
+          const v=c.value;
+          if(v&&'lm' in v){
+            if(Array.isArray(v.lm)&&v.lm.length)ls.put({id:v.id,lm:v.lm});
+            delete v.lm;c.update(v);
+          }
+          c.continue();
+        };
+      }
     };
-    req.onsuccess=e=>{_db=e.target.result;res(_db);};
+    // 別のタブで古い版のアプリを開いていると、移行が終わるまで待たされる
+    req.onblocked=()=>toast('ほかのタブや画面でこのアプリを開いていると、記録の読み込みが止まります。ほかの画面を閉じてください','warn',10000);
+    req.onsuccess=e=>{
+      _db=e.target.result;
+      // 新しい版が別のタブで開かれたら、この接続を閉じて移行を止めないようにする
+      _db.onversionchange=()=>{_db.close();_db=null;toast('アプリが更新されました。再読み込みしてください','warn',10000);};
+      _db.onclose=()=>{_db=null;}; // iOS などで接続が切れたら、次の操作で開き直す
+      res(_db);
+    };
+    req.onerror=e=>{
+      // 移行に失敗したとき（容量不足など）は、前の版のまま開いて今までどおり使う（lm は記録本体に入ったまま）。記録は失われない
+      console.warn('DBを開けませんでした',e.target.error);
+      const r2=indexedDB.open(DB_NAME);
+      r2.onsuccess=ev=>{_db=ev.target.result;_db.onclose=()=>{_db=null;};res(_db);};
+      r2.onerror=()=>rej(e.target.error);
+    };
+  });
+}
+function hasLmStore(db){return db.objectStoreNames.contains(LM_STORE);}
+// 記録の骨格データ（lm）を読む。無ければ null
+async function dbGetLm(id){
+  const db=await openDB();
+  if(!hasLmStore(db))return null;
+  return new Promise((res,rej)=>{
+    const req=db.transaction(LM_STORE,'readonly').objectStore(LM_STORE).get(id);
+    req.onsuccess=()=>res(req.result&&Array.isArray(req.result.lm)?req.result.lm:null);
     req.onerror=e=>rej(e.target.error);
   });
+}
+// lm がまだ読み込まれていない記録か
+function lmMissing(s){return !!s&&!(s.lm&&s.lm.length)&&s.lmFrames>0;}
+// 記録の lm を必要になったときに読み込む。読み込んだら true（呼び出し側で描き直す）。失敗しても例外は投げない
+async function ensureLm(list){
+  const need=(list||[]).filter(lmMissing);
+  if(!need.length)return false;
+  await Promise.all(need.map(async s=>{
+    let a=null;try{a=await dbGetLm(s.id);}catch(e){console.warn('骨格データの読込失敗',s.id,e);}
+    s.lm=Array.isArray(a)?a.map(v=>typeof v==='number'&&isFinite(v)?v:0):[];
+    if(!s.lm.length)s.lmFrames=0; // 無い記録を何度も読みに行かない（メモリ上だけ）
+  }));
+  return true;
 }
 
 // ── ユーザーCRUD ──
@@ -951,9 +1007,13 @@ async function dbPutSession(sess,blob){
   // 容量不足で「動画なしで保存し直す」ときに、動画ごと書こうとしてまた失敗するのを防ぐ）
   if(blob) rec.videoBlob=blob; else delete rec.videoBlob;
   rec.userId=rec.userId||currentUserId||'default';
+  // 骨格データ（lm）は LM_STORE に分けて保存する。lm を持たない（まだ読み込んでいない）記録を保存し直すときは、LM_STORE の分はそのまま残す
+  const split=hasLmStore(db),lm=Array.isArray(rec.lm)&&rec.lm.length?rec.lm:null;
+  if(split)delete rec.lm;
   return new Promise((res,rej)=>{
-    const tx=db.transaction(STORE,'readwrite');
+    const tx=db.transaction(split?[STORE,LM_STORE]:STORE,'readwrite');
     tx.objectStore(STORE).put(rec);
+    if(split&&lm)tx.objectStore(LM_STORE).put({id:rec.id,lm});
     tx.oncomplete=()=>res();
     tx.onerror=e=>rej(e.target.error);
     tx.onabort=e=>rej(tx.error||e.target.error||new Error('transaction aborted')); // 容量不足（QuotaExceededError）は error ではなく abort で終わる
@@ -996,8 +1056,9 @@ async function dbGetAllSessions(userId){
 async function dbDeleteSession(id){
   const db=await openDB();
   return new Promise((res,rej)=>{
-    const tx=db.transaction(STORE,'readwrite');
+    const split=hasLmStore(db),tx=db.transaction(split?[STORE,LM_STORE]:STORE,'readwrite');
     tx.objectStore(STORE).delete(id);
+    if(split)tx.objectStore(LM_STORE).delete(id);
     tx.oncomplete=()=>res();
     tx.onerror=e=>rej(e.target.error);
     tx.onabort=e=>rej(tx.error||e.target.error||new Error('transaction aborted')); // 容量不足（QuotaExceededError）は error ではなく abort で終わる
@@ -1008,13 +1069,13 @@ async function dbDeleteSession(id){
 async function dbDeleteSessionsByUser(userId){
   const db=await openDB();
   return new Promise((res,rej)=>{
-    const tx=db.transaction(STORE,'readwrite');
-    const store=tx.objectStore(STORE);
+    const split=hasLmStore(db),tx=db.transaction(split?[STORE,LM_STORE]:STORE,'readwrite');
+    const store=tx.objectStore(STORE),lms=split?tx.objectStore(LM_STORE):null;
     const cur=store.openCursor();
     cur.onsuccess=e=>{
       const c=e.target.result;
       if(!c)return;
-      if((c.value.userId||'default')===userId)c.delete();
+      if((c.value.userId||'default')===userId){c.delete();if(lms)lms.delete(c.value.id);}
       c.continue();
     };
     tx.oncomplete=()=>res();
@@ -1155,19 +1216,24 @@ async function loadSessionsFromDB(){
   try{
     const rows=await dbGetAllSessions(currentUserId);
     rows.sort((a,b)=>a.ts-b.ts);
-    rows.forEach(raw=>{
+    for(const raw of rows){
       // 1件が壊れていても、ほかの記録は読み込む（以前は1件のエラーで残りがすべて読み込まれなかった）
       try{
-      const r=sanitizeSession(raw);if(!r)return;
+      const r=sanitizeSession(raw);if(!r)continue;
       blobToUrl(r);
-      // 以前の採点方式の記録は、今の方式（SCORE_VER）で採点し直して保存し直す（方式が変わった後の初回の読込時だけ）
-      if(typeof rescoreSession==='function'&&!r.isDemo&&rescoreSession(r))
-        dbUpdateSession(r.id,{metrics:r.metrics,phaseScores:r.phaseScores,scoreBasis:r.scoreBasis,rescored:true,scoreVer:r.scoreVer,series:r.series}).catch(e=>console.warn('DB更新失敗',e));
+      // 以前の採点方式の記録は、今の方式（SCORE_VER）で採点し直して保存し直す（方式が変わった後の初回の読込時だけ）。
+      // 会のぶれの判定に骨格データ（lm）が要るので、そのときだけ読み込み、終わったらメモリから外す
+      if(typeof rescoreSession==='function'&&!r.isDemo&&r.series&&r.scoreVer!==SCORE_VER){
+        const loaded=await ensureLm([r]);
+        if(rescoreSession(r))
+          dbUpdateSession(r.id,{metrics:r.metrics,phaseScores:r.phaseScores,scoreBasis:r.scoreBasis,rescored:true,scoreVer:r.scoreVer,series:r.series}).catch(e=>console.warn('DB更新失敗',e));
+        if(loaded&&r.lmFrames>0)delete r.lm;
+      }
       sessions.push(r);
       // 八節別スコアは現在計測していないため、記録に無ければ null のまま（乱数で埋めない）
       allHistSess.push(Object.assign({},r,{phaseScores:r.phaseScores||null}));
       }catch(e){console.warn('記録の読込に失敗したため飛ばしました',raw&&raw.id,e);}
-    });
+    }
     updateSessBadge();renderSessions();renderCmpSelects();updateHistStats();
     document.getElementById('topStatus').textContent=
       rows.length>0?rows.length+'件読込済':'準備完了';
@@ -1375,9 +1441,14 @@ const METRIC_VALID={
   headTilt:['front','back'],
   torsoTwist:['front','back','diagf','diagb'],
   spineLean:['side','diagf','diagb'],
-  drawDepth2D:['side']
+  drawDepth2D:['side'],
+  // 押手の肘角度・伸び率の「採点」。真横から撮ると押手がカメラの方を向き、値がほぼ奥行き(z)の推定だけで決まって誤差が大きいため、
+  // 真横では採点・弱点の指摘・較正に使わず、画面に参考値として出すだけにする（値そのものは calcMetrics で計算する）
+  pushArm:['front','back','diagf','diagb']
 };
-const METRIC_LABEL={shoulderDiff:'肩の水平度',hipDiff:'腰の安定度',headTilt:'頭の傾き',torsoTwist:'体の捩れ',spineLean:'背骨前後',drawDepth2D:'引き幅(2D)'};
+const METRIC_LABEL={shoulderDiff:'肩の水平度',hipDiff:'腰の安定度',headTilt:'頭の傾き',torsoTwist:'体の捩れ',spineLean:'背骨前後',drawDepth2D:'引き幅(2D)',pushArm:'押手の肘・伸びの採点'};
+// 保存済みの記録の撮影角度（表示名）から角度の種類を引く（コマごとの角度を持たない古い記録の採点し直し用）
+function angleKeyOfLabel(label){for(const k in AT)if(AT[k].label===label)return AT[k].key;return 'unknown';}
 function metricOk(name,key){const v=METRIC_VALID[name];return !v||v.includes(key);}
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 
@@ -1410,9 +1481,9 @@ function scoreFrame(m,phase,ded){
     if(k==='shoulder'&&has(m.shoulderDiff)){used++;const v=m.shoulderDiff;pen+=v>c.shoulderBad?gr(18,7,(v-c.shoulderBad)/c.shoulderBad):v>c.shoulderWarn?gr(7,11,(v-c.shoulderWarn)/Math.max(0.1,c.shoulderBad-c.shoulderWarn)):0;}
     else if(k==='hip'&&has(m.hipDiff)){used++;pen+=m.hipDiff>c.hip?gr(5,5,(m.hipDiff-c.hip)/c.hip):0;}
     else if(k==='down'&&has(m.downN)){used++;pen+=m.downN>c.down?gr(12,8,(m.downN-c.down)/c.down):0;}
-    else if(k==='elbow'&&has(m.lElb)){used++;const e=m.lElb<c.elbMin?c.elbMin-m.lElb:m.lElb>c.elbMax?m.lElb-c.elbMax:0;pen+=e>0?gr(10,10,e/15):0;}
+    else if(k==='elbow'&&has(m.lElb)&&m.armScored!==false){used++;const e=m.lElb<c.elbMin?c.elbMin-m.lElb:m.lElb>c.elbMax?m.lElb-c.elbMax:0;pen+=e>0?gr(10,10,e/15):0;}
     else if(k==='twist'&&has(m.torsoTwist)){used++;pen+=m.torsoTwist>c.twist?8:0;}
-    else if(k==='pushExtend'&&has(m.pushExtend)){used++;const e=c.pushExtend-m.pushExtend;pen+=e>0?gr(6,9,e/6):0;}
+    else if(k==='pushExtend'&&has(m.pushExtend)&&m.armScored!==false){used++;const e=c.pushExtend-m.pushExtend;pen+=e>0?gr(6,9,e/6):0;}
     else if(k==='spine'&&has(m.spineForward)){used++;pen+=Math.abs(m.spineForward)>c.spine?4:0;}
     else if(k==='level'&&has(m.sideN)){used++;pen+=m.sideN>c.level?gr(8,7,(m.sideN-c.level)/c.level):0;}
     else if(k==='kuchi'&&has(m.kuchi)){used++;const lo=m.kuchi-c.kuchiMax,hi=-m.kuchi-c.kuchiUpMax;pen+=lo>0?gr(8,8,lo/Math.max(1,c.kuchiMax)):hi>0?gr(8,8,hi/Math.max(1,c.kuchiUpMax)):0;}
@@ -1529,7 +1600,9 @@ function summarizeFrames(frames,aspect){
     t:frames.map(f=>f.ts),ph:frames.map(f=>f.phase),sc:frames.map(f=>f.m.phaseScore),
     sh:col('shoulderDiff'),hip:col('hipDiff'),elb:col('lElb'),tw:col('torsoTwist'),
     dd:col('drawDepth3D'),pe:col('pushExtend'),qe:col('pullExtend'),sp:col('spineForward'),
-    dn:col('downN'),pn:col('pushN'),sn:col('sideN'),rh:col('raiseH'),ku:col('kuchi')
+    dn:col('downN'),pn:col('pushN'),sn:col('sideN'),rh:col('raiseH'),ku:col('kuchi'),
+    // ak: そのコマで押手の肘角度・伸び率を採点に使えるか（1/0。真横などは 0）
+    ak:frames.map(f=>f.m.armScored===false?0:1)
   };
   return{metrics,phaseScores:phaseScores.some(v=>v!=null)?phaseScores:null,basis:wtot>0?'flow':useKai?'kai':'all',series,timeline:buildTimeline(series.t,series.ph)};
 }
@@ -1573,16 +1646,19 @@ function kaiSwayPct(lms,aspect){
 }
 // 採点方式の版。採点の仕方を変えたら上げる（保存済みの記録は、読込時に保存済みの時系列から今の方式で採点し直す）
 //   3: 減点を段階式に、会が無い射は会を40点、会の短さの減点を最大30点に、会の拳のぶれを追加
-const SCORE_VER=3;
+//   4: 押手の肘角度・伸び率を、真横など奥行き頼みになる撮影角度では採点しない（METRIC_VALID.pushArm）
+const SCORE_VER=4;
 // 保存済みの記録を今の採点方式で採点し直す。推移グラフで新旧の点数が混ざらないようにするため。最初の元の点数は metrics.scoreOld に残す。
 // 指標の時系列があれば各コマを今の基準で採点し直し、無ければ保存済みのコマごとの点(sc)を使う。時系列が無い記録（スナップ等）はそのまま。
 // 返り値: 採点し直したら true
 function rescoreSession(s){
   if(!s||s.scoreVer===SCORE_VER||!s.series||!s.series.t||!s.series.ph||!s.metrics)return false;
   const se=s.series,at=(k,i)=>se[k]?se[k][i]:null,canRebuild=!!(se.sh&&se.elb&&se.pe);
+  // コマごとの角度を持たない古い記録は、記録全体の撮影角度で押手の肘・伸びを採点に使うか決める
+  if(!se.ak){const a=metricOk('pushArm',angleKeyOfLabel(s.angle))?1:0;se.ak=se.t.map(()=>a);}
   const frames=se.t.map((t,i)=>{
     const m={raiseH:at('rh',i),drawDepth3D:at('dd',i)};
-    if(canRebuild){Object.assign(m,{shoulderDiff:at('sh',i),hipDiff:at('hip',i),downN:at('dn',i),lElb:at('elb',i),pushExtend:at('pe',i),sideN:at('sn',i),kuchi:at('ku',i)});m.phaseScore=scoreFrame(m,se.ph[i]);}
+    if(canRebuild){Object.assign(m,{shoulderDiff:at('sh',i),hipDiff:at('hip',i),downN:at('dn',i),lElb:at('elb',i),pushExtend:at('pe',i),sideN:at('sn',i),kuchi:at('ku',i),armScored:se.ak[i]!==0});m.phaseScore=scoreFrame(m,se.ph[i]);}
     else m.phaseScore=at('sc',i);
     const lm=s.lm&&s.lm.length>=(i+1)*132?s.lm.slice(i*132,(i+1)*132):null;
     return{ts:t,phase:se.ph[i],m,lm};
@@ -1663,8 +1739,8 @@ function phaseMeans(series){
     const p=series.ph[i],o=out[p]||(out[p]={n:0,sum:{},cnt:{},m:{}});o.n++;
     // 口割り(ku)・背骨(sp)は上下・前後どちらのずれも問題なので、コマごとに絶対値にしてから平均する（採点・較正と同じ扱い。平均してから絶対値にすると打ち消し合う）
     // kuD/kuU: 口割りの「口より下」「口より上」のずれだけを取り出した値（反対側は0）。上下が打ち消し合わないよう別々に平均する
-    const ku=series.ku&&series.ku[i];
-    keys.forEach(k=>{let v=k==='kuD'?(ku==null?null:Math.max(0,ku)):k==='kuU'?(ku==null?null:Math.max(0,-ku)):series[k]&&series[k][i];if(v!=null){if(k==='ku'||k==='sp')v=Math.abs(v);o.sum[k]=(o.sum[k]||0)+v;o.cnt[k]=(o.cnt[k]||0)+1;}});
+    const ku=series.ku&&series.ku[i],armRef=series.ak&&series.ak[i]===0; // 真横など: 押手の肘・伸びは参考値なので弱点の判定に使わない
+    keys.forEach(k=>{if(armRef&&(k==='elb'||k==='pe'))return;let v=k==='kuD'?(ku==null?null:Math.max(0,ku)):k==='kuU'?(ku==null?null:Math.max(0,-ku)):series[k]&&series[k][i];if(v!=null){if(k==='ku'||k==='sp')v=Math.abs(v);o.sum[k]=(o.sum[k]||0)+v;o.cnt[k]=(o.cnt[k]||0)+1;}});
   }
   Object.values(out).forEach(o=>{for(const k in o.sum)o.m[k]=o.sum[k]/o.cnt[k];});
   return out;
@@ -1715,7 +1791,7 @@ function refStats(refs){
   const kai=[];
   refs.forEach(s=>{
     const se=s.series;if(!se||!se.ph)return;
-    se.ph.forEach((p,i)=>{if(p!==5)return;keys.forEach(k=>{const v=se[k]&&se[k][i];if(v!=null)pool[k].push(k==='sp'?Math.abs(v):k==='ku'?Math.max(0,v):v);});});
+    se.ph.forEach((p,i)=>{if(p!==5)return;const armRef=se.ak&&se.ak[i]===0;keys.forEach(k=>{if(armRef&&(k==='elb'||k==='pe'))return;const v=se[k]&&se[k][i];if(v!=null)pool[k].push(k==='sp'?Math.abs(v):k==='ku'?Math.max(0,v):v);});});
     const ms=(s.timeline||[]).filter(g=>g.p===5).reduce((a,g)=>a+g.t1-g.t0,0);
     if(ms>0)kai.push(ms/1000);
   });
@@ -2164,7 +2240,7 @@ function calcMetrics(lm,ang,W,H){
 
   const m={shoulderDiff,hipDiff,lElb,rElb,pushN,pullN,downN,sideN,
            pushVec,pullVec,downVec,ex,torsoTwist,drawDepth3D,spineForward,pushExtend,pullExtend,
-           raiseH,kuchi,disabled,ang};
+           raiseH,kuchi,disabled,ang,armScored:ok('pushArm')};
   // 局面を問わない全項目基準のスコア（スナップショット用・「会」の基準と同じ）。局面別スコアは onResults で m.phaseScore に入れる
   m.score=scoreFrame(m,5)??0;
   return m;
@@ -2386,13 +2462,14 @@ function updateLiveUI(m,ang){
   const rows=[];
   if(m.shoulderDiff!=null)rows.push({l:'肩の水平度',v:m.shoulderDiff.toFixed(1)+'%',cls:m.shoulderDiff<1.5?'c-good':m.shoulderDiff<3?'c-warn':'c-bad'});
   if(m.hipDiff!=null)rows.push({l:'腰の安定度',v:m.hipDiff.toFixed(1)+'%',cls:m.hipDiff<1.5?'c-good':m.hipDiff<3?'c-warn':'c-bad'});
-  if(m.lElb!=null)rows.push({l:'弓手肘角度',v:Math.round(m.lElb)+'°',cls:m.lElb>150&&m.lElb<176?'c-good':'c-warn'});
+  const armRef=m.armScored===false; // 真横など: 押手の肘・伸びは奥行き頼みの参考値（採点しない）
+  if(m.lElb!=null)rows.push({l:armRef?'弓手肘角度[参考]':'弓手肘角度',v:Math.round(m.lElb)+'°',cls:m.lElb>150&&m.lElb<176?'c-good':'c-warn'});
   if((ang.key==='front'||ang.key==='back')&&m.ex.headTilt!=null)rows.push({l:'頭の傾き',v:Math.abs(m.ex.headTilt).toFixed(1)+'%',cls:Math.abs(m.ex.headTilt)<2?'c-good':Math.abs(m.ex.headTilt)<4?'c-warn':'c-bad'});
   if(ang.key==='side'&&m.ex.drawDepth!=null)rows.push({l:'引き幅(2D)',v:m.ex.drawDepth+'%',cls:m.ex.drawDepth>25?'c-good':m.ex.drawDepth>15?'c-warn':'c-bad'});
   // 3D指標を常時表示
   if(m.drawDepth3D!=null)rows.push({l:'引き幅[3D]',v:m.drawDepth3D+'%',cls:m.drawDepth3D>110?'c-good':m.drawDepth3D>80?'c-warn':'c-bad'});
   if(m.torsoTwist!=null)rows.push({l:'体の捩れ[参考]',v:m.torsoTwist.toFixed(1)+'°',cls:m.torsoTwist<10?'c-good':m.torsoTwist<20?'c-warn':'c-bad'});
-  if(m.pushExtend!=null)rows.push({l:'押手伸び[3D]',v:m.pushExtend+'%',cls:m.pushExtend>=TH.crit.pushExtend?'c-good':m.pushExtend>=TH.crit.pushExtend-6?'c-warn':'c-bad'});
+  if(m.pushExtend!=null)rows.push({l:armRef?'押手伸び[参考]':'押手伸び[3D]',v:m.pushExtend+'%',cls:m.pushExtend>=TH.crit.pushExtend?'c-good':m.pushExtend>=TH.crit.pushExtend-6?'c-warn':'c-bad'});
   if(m.pullExtend!=null)rows.push({l:'引手伸び[3D]',v:m.pullExtend+'%',cls:m.pullExtend>=88?'c-good':m.pullExtend>=78?'c-warn':'c-bad'});
   if(m.spineForward!=null)rows.push({l:'背骨前後[参考]',v:(m.spineForward>0?'+':'')+m.spineForward+'°',cls:Math.abs(m.spineForward)<8?'c-good':Math.abs(m.spineForward)<15?'c-warn':'c-bad'});
   document.getElementById('postureMetrics').innerHTML=rows.map(r=>'<div class="mrow"><span class="mlb">'+r.l+'</span><span class="mv '+r.cls+'">'+r.v+'</span></div>').join('')+(m.disabled.length?'<div class="mrow"><span class="mlb" style="font-size:11px;color:var(--ink3)">この撮影角度では無効: '+m.disabled.join('・')+'</span></div>':'');
@@ -2401,10 +2478,10 @@ function updateLiveUI(m,ang){
   else if(m.shoulderDiff!=null&&m.shoulderDiff>1.5)fbs.push({d:'warn',t:'肩が若干傾いています（'+m.shoulderDiff.toFixed(1)+'%）'});
   else if(m.shoulderDiff!=null)fbs.push({d:'ok',t:'肩の水平度は良好です'});
   if(m.downN>30)fbs.push({d:'warn',t:'押手が肩より下がっています（肩幅比'+Math.round(m.downN)+'%）'});
-  if(m.lElb&&(m.lElb<150||m.lElb>176))fbs.push({d:'warn',t:'弓手肘（'+Math.round(m.lElb)+'°）を確認してください'});
+  if(!armRef&&m.lElb&&(m.lElb<150||m.lElb>176))fbs.push({d:'warn',t:'弓手肘（'+Math.round(m.lElb)+'°）を確認してください'});
   // 3Dフィードバック
   if(m.torsoTwist!=null&&m.torsoTwist>20)fbs.push({d:'warn',t:'体の捩れが大きいかもしれません（'+m.torsoTwist.toFixed(1)+'°・参考値）—胴造を確認してください'});
-  if(m.pushExtend!=null&&m.pushExtend<TH.crit.pushExtend)fbs.push({d:'warn',t:'押手が十分伸びていません（'+m.pushExtend+'%）—肘をしっかり伸ばしましょう'});
+  if(!armRef&&m.pushExtend!=null&&m.pushExtend<TH.crit.pushExtend)fbs.push({d:'warn',t:'押手が十分伸びていません（'+m.pushExtend+'%）—肘をしっかり伸ばしましょう'});
   if(m.drawDepth3D!=null&&m.drawDepth3D>110)fbs.push({d:'ok',t:'3D引き幅が十分あります（'+m.drawDepth3D+'%）'});
   if(m.spineForward!=null&&Math.abs(m.spineForward)>15)fbs.push({d:'warn',t:'背骨の前後傾きが大きいかもしれません（'+m.spineForward+'°・参考値）'});
   if(!fbs.length)fbs.push({d:'ok',t:ang.label+'から解析中 — 有効な指標はすべて良好です'});
@@ -2633,7 +2710,11 @@ function renderWeak(){
   sel.innerHTML=tg.map(s=>'<option value="'+esc(s.id)+'">'+esc(s.name)+'（'+esc(s.time)+'）</option>').join('');
   if(!tg.length){body.innerHTML='<div class="empty">録画すると、八節ごとの弱点がここに表示されます</div>';return;}
   sel.value=tg.some(s=>String(s.id)===cur)?cur:String(tg[tg.length-1].id);
-  const idx=Math.max(0,tg.findIndex(s=>String(s.id)===sel.value)),r=analyzeWeakness(tg[idx]);
+  const idx0=Math.max(0,tg.findIndex(s=>String(s.id)===sel.value));
+  // 会のぶれの判定に骨格データ（lm）が要る。見る記録（選択中と直前2件）の分だけ読み込んでから描く
+  const look=tg.slice(Math.max(0,idx0-2),idx0+1);
+  if(look.some(lmMissing)){body.innerHTML='<div class="empty">読み込んでいます…</div>';ensureLm(look).then(renderWeak);return;}
+  const idx=idx0,r=analyzeWeakness(tg[idx]);
   // 直近3回（選択中を含む）で同じ項目が2回以上出ていれば「繰り返し」
   const key=f=>f.id+':'+f.phase,cnt={};
   tg.slice(Math.max(0,idx-2),idx+1).forEach(s=>analyzeWeakness(s).findings.forEach(f=>{cnt[key(f)]=(cnt[key(f)]||0)+1;}));
@@ -2710,6 +2791,8 @@ function drawOverlay(){
   ctx.clearRect(0,0,W,H);ctx.fillStyle='#0f1419';ctx.fillRect(0,0,W,H);
   const sA=sessions.find(s=>s.id===parseInt(document.getElementById('selA').value)),sB=sessions.find(s=>s.id===parseInt(document.getElementById('selB').value));
   const ph=parseInt(document.getElementById('ovPhase').value),frac=document.getElementById('ovPos').value/100,note=document.getElementById('ovNote');
+  // 骨格データ（lm）は見るときに読み込む。読み終わったら描き直す
+  if(lmMissing(sA)||lmMissing(sB)){if(note)note.textContent='骨格データを読み込んでいます…';ensureLm([sA,sB]).then(drawOverlay);return;}
   const pa=poseAt(sA,ph,frac),pb=poseAt(sB,ph,frac),msg=[];
   if(!pa)msg.push('A に「'+PHASES[ph]+'」の骨格データがありません');
   if(!pb)msg.push('B に「'+PHASES[ph]+'」の骨格データがありません');
@@ -2748,9 +2831,10 @@ function timelineHtml(s){
   const ps=s.phaseScores&&s.phaseScores.some(v=>v!=null)?'<div style="font-size:11px;color:var(--ink3);margin-top:2px">内訳: '+PHASES.map((nm,i)=>s.phaseScores[i]==null?'':esc(nm)+' '+esc(s.phaseScores[i])).filter(Boolean).join('・')+'（100点＝その節の項目がすべて基準内。会を最も重く平均）</div>':'';
   return '<div style="display:flex;height:6px;border-radius:3px;overflow:hidden;margin-top:5px;gap:1px">'+segs+'</div><div style="font-size:11px;color:var(--ink3);margin-top:2px">八節判定 · '+basis+'</div>'+ps;
 }
-function exportSessionData(id){
+async function exportSessionData(id){
   const s=sessions.find(x=>x.id===id);
   if(!s||!s.series){toast('このセッションには時系列データがありません','warn');return;}
+  await ensureLm([s]); // 骨格データは別に保存しているので、書き出す前に読み込む
   const data={format:'kyudo-session-v2',exportedAt:new Date().toISOString(),name:s.name,angle:s.angle,duration:s.duration,bowKg:s.bowKg,
     scoreBasis:s.scoreBasis,aspect:s.aspect||4/3,thresholds:s.thresholds||TH,metrics:s.metrics,phaseScores:s.phaseScores,series:s.series,timeline:s.timeline,
     landmarks:{layout:'frame-major; 33 points x [x,y,z,visibility]; x,y normalized by image size, z ~ x scale',frames:s.lmFrames||0,t:s.series.t,data:s.lm||null}};
