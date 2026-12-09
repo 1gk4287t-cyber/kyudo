@@ -2,7 +2,7 @@
 // 方針:
 //  - cdn.jsdelivr.net（MediaPipe / Chart.js。バージョン固定済み）: キャッシュ優先。初回オンライン時に取得したものを以後オフラインで使う
 //  - 同一オリジン（アプリ本体）: ネットワーク優先、失敗したらキャッシュ
-// 初回は必ずオンラインで開き、カメラを起動して（モデルファイルを読み込ませて）ください。
+// 初回はオンラインで開いてください（アプリ本体・ライブラリ・骨格推定のモデルを先に取り込みます）。
 // v2: 外部ライブラリを integrity 付き（CORS）で読み込むようにしたため、以前の no-cors の応答が残ったキャッシュを捨てる
 const CACHE='kyudo-v2';
 // 更新したら、古いキャッシュを消す前に外部ライブラリと骨格推定のモデルを取り込んでおく
@@ -27,9 +27,18 @@ function prefetchOne(c,u){
     return fetch(u,{mode:'cors',signal:ac.signal}).then(r=>{if(r.ok)return c.put(u,r);}).catch(()=>{}).finally(()=>clearTimeout(tm));
   });
 }
+// アプリ本体（同じオリジン）。初めて開いたときの HTML は SW が動く前に読み込まれてキャッシュに入らないため、
+// install のときに取り込んでおく（入れておかないと、1回開いただけでオフラインにすると起動できない）。
+// 公開版は './' と index.html、開発版は kyudo_app_idb_1.html。無いものは 404 になるので飛ばす。
+// 同じ URL でも中身は更新で変わるので、prefetchOne と違い毎回取り直す（cache:'reload' で HTTP キャッシュも通さない）
+const APP_SHELL=['./','index.html','kyudo_app_idb_1.html','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png'];
+function fetchShell(c,u){
+  const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),PREFETCH_TIMEOUT_MS);
+  return fetch(u,{cache:'reload',signal:ac.signal}).then(r=>{if(r.ok&&!r.redirected)return c.put(u,r);}).catch(()=>{}).finally(()=>clearTimeout(tm));
+}
 self.addEventListener('install',e=>{
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then(c=>Promise.all(PREFETCH.map(u=>prefetchOne(c,u)))).catch(()=>{}));
+  e.waitUntil(caches.open(CACHE).then(c=>Promise.all([...APP_SHELL.map(u=>fetchShell(c,u)),...PREFETCH.map(u=>prefetchOne(c,u))])).catch(()=>{}));
 });
 self.addEventListener('activate',e=>e.waitUntil(
   caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())
@@ -48,6 +57,11 @@ self.addEventListener('fetch',e=>{
       return res;
     }catch(err){
       if(hit)return hit;
+      // ページを開くとき（ホーム画面から ?… 付きで開いた場合も含む）は、キャッシュしておいたアプリ本体を返す
+      if(req.mode==='navigate'){
+        const page=await cache.match(req,{ignoreSearch:true})||await cache.match('./')||await cache.match('index.html')||await cache.match('kyudo_app_idb_1.html');
+        if(page)return page;
+      }
       throw err;
     }
   })());

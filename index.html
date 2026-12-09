@@ -922,6 +922,7 @@ async function dbPutUser(user){
     tx.objectStore(USER_STORE).put(user);
     tx.oncomplete=()=>res();
     tx.onerror=e=>rej(e.target.error);
+    tx.onabort=e=>rej(tx.error||e.target.error||new Error('transaction aborted')); // 容量不足（QuotaExceededError）は error ではなく abort で終わる
   });
 }
 async function dbDeleteUser(id){
@@ -931,21 +932,31 @@ async function dbDeleteUser(id){
     tx.objectStore(USER_STORE).delete(id);
     tx.oncomplete=()=>res();
     tx.onerror=e=>rej(e.target.error);
+    tx.onabort=e=>rej(tx.error||e.target.error||new Error('transaction aborted')); // 容量不足（QuotaExceededError）は error ではなく abort で終わる
   });
 }
 
+// 記録を DB に保存できなかったときの知らせ（以前は console に出すだけで、再読み込みすると黙って消えていた）
+function dbSaveFailed(e){
+  console.warn('DB保存失敗',e);
+  const quota=e&&e.name==='QuotaExceededError';
+  toast('記録を端末に保存できませんでした'+(quota?'（空き容量が足りません）':'')+'。再読み込みするとこの記録は消えます。不要な記録を削除するか、バックアップを書き出してください','err',12000);
+}
 // セッション保存。userId が既にあればそれを保持（バックアップ取り込み時に所有者が変わらないように）
 async function dbPutSession(sess,blob){
   const db=await openDB();
   const rec=Object.assign({},sess);
   delete rec.videoUrl;
-  if(blob) rec.videoBlob=blob;
+  // blob を渡さないときは動画なしで保存する（メモリ上の sess.videoBlob が残っていても書き込まない。
+  // 容量不足で「動画なしで保存し直す」ときに、動画ごと書こうとしてまた失敗するのを防ぐ）
+  if(blob) rec.videoBlob=blob; else delete rec.videoBlob;
   rec.userId=rec.userId||currentUserId||'default';
   return new Promise((res,rej)=>{
     const tx=db.transaction(STORE,'readwrite');
     tx.objectStore(STORE).put(rec);
     tx.oncomplete=()=>res();
     tx.onerror=e=>rej(e.target.error);
+    tx.onabort=e=>rej(tx.error||e.target.error||new Error('transaction aborted')); // 容量不足（QuotaExceededError）は error ではなく abort で終わる
   });
 }
 
@@ -963,6 +974,7 @@ async function dbUpdateSession(id,patch){
     };
     tx.oncomplete=()=>res();
     tx.onerror=e=>rej(e.target.error);
+    tx.onabort=e=>rej(tx.error||e.target.error||new Error('transaction aborted')); // 容量不足（QuotaExceededError）は error ではなく abort で終わる
   });
 }
 
@@ -988,6 +1000,7 @@ async function dbDeleteSession(id){
     tx.objectStore(STORE).delete(id);
     tx.oncomplete=()=>res();
     tx.onerror=e=>rej(e.target.error);
+    tx.onabort=e=>rej(tx.error||e.target.error||new Error('transaction aborted')); // 容量不足（QuotaExceededError）は error ではなく abort で終わる
   });
 }
 
@@ -1006,6 +1019,7 @@ async function dbDeleteSessionsByUser(userId){
     };
     tx.oncomplete=()=>res();
     tx.onerror=e=>rej(e.target.error);
+    tx.onabort=e=>rej(tx.error||e.target.error||new Error('transaction aborted')); // 容量不足（QuotaExceededError）は error ではなく abort で終わる
   });
 }
 
@@ -1083,7 +1097,8 @@ async function driveUpload(){
     const dt=new Date().toISOString().slice(0,10);
     a.download='kyudo_backup_'+dt+'.json';
     a.click();
-    URL.revokeObjectURL(url);
+    // すぐに無効にすると、iPhone の Safari などでダウンロードが始まる前に URL が消えて失敗する
+    setTimeout(()=>URL.revokeObjectURL(url),30000);
     driveProgress(100);
     syncLog('✅ '+allSess.length+'件のセッションをエクスポートしました。Google Driveなど任意の場所に保存してください。（動画とランドマーク生データは含まれません）');
   }catch(e){syncLog('❌ エラー: '+e.message);}
@@ -2545,25 +2560,24 @@ function saveSession(videoUrl,frames,startedAt,opt){
     aspect:(()=>{const v=document.getElementById('vid');return v&&v.videoWidth?v.videoWidth/v.videoHeight:4/3;})()};
   sessions.push(sess);
   allHistSess.push(Object.assign({},sess));
-  if(!opt.name)toast('保存しました: '+sess.name+'（'+sess.metrics.score+'点）','ok');
   updateSessBadge();renderCmpSelects();updateHistStats();
-  // IndexedDB に保存（videoBlob があれば一緒に保存）
+  // IndexedDB に保存（videoBlob があれば一緒に保存）。「保存しました」は DB への書き込みが終わってから出す
+  const okToast=()=>{if(!opt.name)toast('保存しました: '+sess.name+'（'+sess.metrics.score+'点）','ok');};
+  // 動画つきで保存できなかったとき（容量不足など）は、解析結果だけで保存し直す。それも失敗したら知らせる
+  const saveWithoutVideo=(e,why)=>{
+    if(e)console.warn('DB保存失敗（動画つき）',e);
+    return dbPutSession(sess,null).then(()=>toast(why+'、動画は保存せず解析結果だけを保存しました: '+sess.name+'（'+sess.metrics.score+'点）','warn',7000)).catch(dbSaveFailed);
+  };
   if(vUrl){
     // ObjectURL から Blob を取得して DB に保存。Blob はメモリ上のセッションにも保持する
     fetch(vUrl).then(r=>r.blob()).then(b=>{
       // 読み込んだ動画ファイルが大きいときは、端末の保存容量を圧迫しないよう動画は保存せず解析結果だけ残す（この画面を開いている間は再生できる）
-      if(opt.maxBlobMB&&b.size>opt.maxBlobMB*1024*1024){
-        toast('動画が大きい（'+Math.round(b.size/1048576)+'MB）ため、動画は保存せず解析結果だけを保存しました','warn',6000);
-        return dbPutSession(sess,null);
-      }
+      if(opt.maxBlobMB&&b.size>opt.maxBlobMB*1024*1024)return saveWithoutVideo(null,'動画が大きい（'+Math.round(b.size/1048576)+'MB）ため');
       sess.videoBlob=b;
-      return dbPutSession(sess,b);
-    }).catch(e=>{
-      console.warn('DB保存失敗',e);
-      dbPutSession(sess,null).catch(e2=>console.warn('DB保存失敗',e2));
-    });
+      return dbPutSession(sess,b).then(okToast,e=>saveWithoutVideo(e,'端末の空き容量が足りないため'));
+    },e=>saveWithoutVideo(e,'動画を読み込めなかったため'));
   } else {
-    dbPutSession(sess,null).catch(e=>console.warn('DB保存失敗',e));
+    dbPutSession(sess,null).then(okToast).catch(dbSaveFailed);
   }
   if(vUrl){setTimeout(()=>{renderSessions();},200);}
   else{renderSessions();}
@@ -2578,7 +2592,7 @@ function saveSnapshot(){
   const sess={id:Date.now(),name:'スナップ '+(sessions.length+1),time:new Date().toLocaleTimeString('ja-JP',{hour:'2-digit',minute:'2-digit'}),duration:0,thumb,metrics:mf,frames:1,ts:Date.now(),angle:currentAngle.label,userId:currentUserId,scoreBasis:'snapshot',analysisVer:2,bowKg:bowStrengthKg};
   sessions.push(sess);allHistSess.push(Object.assign({},sess,{phaseScores:null}));
   // リロードで消えないよう DB にも保存する
-  dbPutSession(sess,null).catch(e=>console.warn('DB保存失敗',e));
+  dbPutSession(sess,null).catch(dbSaveFailed);
   updateSessBadge();renderSessions();renderCmpSelects();updateHistStats();
 }
 
@@ -2879,7 +2893,7 @@ function annoSave(sessId,items){
   if(!sess)return;
   sess.annotations=items;
   // 注釈フィールドだけをDBへ部分更新する（動画Blobなど他のデータを上書きしない）
-  dbUpdateSession(sessId,{annotations:items}).catch(()=>{});
+  dbUpdateSession(sessId,{annotations:items}).catch(e=>{console.warn('メモの保存失敗',e);toast('メモを端末に保存できませんでした（空き容量が足りない可能性があります）。再読み込みするとこのメモは消えます','err',10000);});
 }
 
 function annoRender(){
