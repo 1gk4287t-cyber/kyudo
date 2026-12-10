@@ -33,7 +33,10 @@ function prefetchOne(c,u){
 // install のときに取り込んでおく（入れておかないと、1回開いただけでオフラインにすると起動できない）。
 // 公開版は './' と index.html、開発版は kyudo_app_idb_1.html。無いものは 404 になるので飛ばす。
 // 同じ URL でも中身は更新で変わるので、prefetchOne と違い毎回取り直す（cache:'reload' で HTTP キャッシュも通さない）
-const APP_SHELL=['./','index.html','kyudo_app_idb_1.html','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png'];
+// 解析ロジック（analysis.js）は中身から決めた版を URL に付けて読む（HTML と組み合わせがずれないように）。
+// 版は node stamp_analysis.js で HTML とここの両方に書き込む。古い版は activate で消す
+const ANALYSIS='analysis.js?v=4a2dd379';
+const APP_SHELL=['./','index.html','kyudo_app_idb_1.html',ANALYSIS,'manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png'];
 function fetchShell(c,u){
   const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),PREFETCH_TIMEOUT_MS);
   return fetch(u,{cache:'reload',signal:ac.signal}).then(r=>{if(r.ok&&!r.redirected)return c.put(u,r);}).catch(()=>{}).finally(()=>clearTimeout(tm));
@@ -42,8 +45,14 @@ self.addEventListener('install',e=>{
   self.skipWaiting();
   e.waitUntil(caches.open(CACHE).then(c=>Promise.all([...APP_SHELL.map(u=>fetchShell(c,u)),...PREFETCH.map(u=>prefetchOne(c,u))])).catch(()=>{}));
 });
+// 古い版の analysis.js を消す（キャッシュ番号は上げないので、残しておくと更新のたびにたまる）
+function dropOldAnalysis(){
+  const cur=new URL(ANALYSIS,self.registration.scope).href;
+  return caches.open(CACHE).then(c=>c.keys().then(rs=>Promise.all(rs.filter(r=>new URL(r.url).pathname.endsWith('/analysis.js')&&r.url!==cur).map(r=>c.delete(r)))));
+}
 self.addEventListener('activate',e=>e.waitUntil(
-  caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())
+  caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k))))
+    .then(()=>dropOldAnalysis().catch(()=>{})).then(()=>self.clients.claim())
 ));
 self.addEventListener('fetch',e=>{
   const req=e.request;
