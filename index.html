@@ -31,7 +31,7 @@ body{background:var(--paper);color:var(--ink);font-size:var(--fs-base);line-heig
 .logo-sub{font-size:12px;color:rgba(255,255,255,.35);margin-left:4px;font-weight:400}
 #appwrap{display:flex;flex-direction:column;height:100vh}
 #bottomNav{display:flex;background:var(--ink);border-top:1px solid rgba(255,255,255,.1)}
-.bnav-btn{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:8px 2px 6px;border:none;background:transparent;color:rgba(255,255,255,.45);cursor:pointer;font-size:12px;gap:3px;min-height:52px}
+.bnav-btn{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:8px 2px 6px;border:none;background:transparent;color:rgba(255,255,255,.7);cursor:pointer;font-size:12px;gap:3px;min-height:52px}
 .bnav-btn.active{color:#6ab0ff}
 .bnav-icon{font-size:17px;line-height:1}
 #content{overflow-y:auto;flex:1}
@@ -48,6 +48,21 @@ body{background:var(--paper);color:var(--ink);font-size:var(--fs-base);line-heig
 /* 縦長の映像（スマホ縦持ち）: 全身が見えるよう縦長の枠にし、画面の高さの68%までに収める */
 .vwrap.portrait{width:min(100%,calc(68vh * var(--vr,0.75)));margin:0 auto}
 .vwrap canvas.bg{width:100%;height:100%;display:block}
+/* カメラ起動前（.pre）：操作を「①弓力 → ②カメラ」の枠に並べ、デモの骨格は薄く、向きの表示は隠す。
+   以前はデモの文字・向きの表示・ボタン5つが映像枠の中で重なり、案内文が読めなかった。
+   枠の高さは中身に合わせて伸ばす（4:3 に収めると小さい画面ではみ出す） */
+.vwrap.pre{aspect-ratio:auto!important}
+.vwrap.pre.portrait{width:100%}
+.vwrap.pre canvas.bg{position:absolute;inset:0;opacity:.3}
+.vwrap.pre .angle-hud{display:none}
+.vwrap.pre .vcenter{position:relative;inset:auto;min-height:250px;padding-top:40px}
+.pre-step{width:100%;max-width:330px;background:rgba(15,20,25,.88);border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:8px 12px;display:flex;flex-direction:column;align-items:center;gap:8px}
+.pre-step-h{align-self:stretch;display:flex;align-items:center;gap:6px;font-size:13px;font-weight:700;color:#fff;text-align:left}
+.pre-num{width:20px;height:20px;border-radius:50%;background:var(--blue);color:#fff;font-size:12px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.pre-step.done .pre-num{background:var(--green)}
+.pre-note{font-weight:400;font-size:12px;color:rgba(255,255,255,.75)}
+.pre-row{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;color:#fff;font-size:13px}
+input[type=range].unset{accent-color:#8a94a3!important}
 .vcenter{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px;text-align:center}
 .vcenter-title{font-size:var(--fs-sm);color:rgba(255,255,255,.75);line-height:1.5;background:rgba(15,20,25,.85);padding:4px 12px;border-radius:8px;position:relative;z-index:1}
 .ov-row{display:flex;gap:4px;padding:6px 8px;background:rgba(15,20,25,.7);border-radius:0 0 var(--r-lg) var(--r-lg);flex-wrap:wrap}
@@ -120,7 +135,7 @@ body{background:var(--paper);color:var(--ink);font-size:var(--fs-base);line-heig
 .diff-track{height:8px;background:var(--paper2);border-radius:4px;position:relative;overflow:hidden}
 .diff-a{height:100%;position:absolute;left:0;border-radius:4px}
 .diff-b{height:4px;position:absolute;left:0;border-radius:2px;top:2px;opacity:.6}
-select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:var(--r);background:#fff;font-size:var(--fs-sm);color:var(--ink)}
+select{width:100%;min-height:44px;padding:6px 8px;border:1px solid var(--paper3);border-radius:var(--r);background:#fff;font-size:var(--fs-sm);color:var(--ink)}
 .chart-wrap{position:relative;width:100%;height:180px}
 .chart-wrap canvas{width:100%!important;height:100%!important}
 .phase-wrap{position:relative;width:100%;height:130px}
@@ -186,7 +201,9 @@ select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:v
 .user-bar{display:flex;align-items:center;gap:8px;padding:6px 12px;background:var(--ink);border-bottom:1px solid rgba(255,255,255,.08)}
 .user-avatar{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;flex-shrink:0;color:#fff}
 .user-name-lbl{font-size:12px;color:rgba(255,255,255,.8);font-weight:700;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.user-switch-btn{font-size:12px;padding:3px 9px;border-radius:20px;border:1px solid rgba(255,255,255,.2);background:transparent;color:rgba(255,255,255,.6);cursor:pointer;white-space:nowrap}
+.user-switch-btn{position:relative;font-size:12px;padding:6px 12px;border-radius:20px;border:1px solid rgba(255,255,255,.35);background:transparent;color:rgba(255,255,255,.85);cursor:pointer;white-space:nowrap}
+/* 見た目は小さいまま、押せる範囲を上下に広げて高さ44px以上にする（弓を持ったままでも押しやすく） */
+.user-switch-btn::after,.help-btn::after{content:'';position:absolute;inset:-8px -4px}
 .user-switch-btn:active{background:rgba(255,255,255,.1)}
 .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:500;display:flex;align-items:flex-end;justify-content:center}
 .user-sheet{background:var(--paper);border-radius:16px 16px 0 0;width:100%;max-width:480px;padding:16px;max-height:85vh;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
@@ -341,7 +358,7 @@ select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:v
 }
 
 /* ── 使い方ヘルプ ── */
-.help-btn{margin-left:8px;flex-shrink:0;font-size:12px;font-weight:700;padding:5px 11px;min-height:30px;border-radius:20px;border:1px solid rgba(255,255,255,.55);background:rgba(255,255,255,.12);color:#fff;cursor:pointer;white-space:nowrap}
+.help-btn{position:relative;margin-left:8px;flex-shrink:0;font-size:12px;font-weight:700;padding:5px 11px;min-height:30px;border-radius:20px;border:1px solid rgba(255,255,255,.55);background:rgba(255,255,255,.12);color:#fff;cursor:pointer;white-space:nowrap}
 .help-btn:hover{background:rgba(255,255,255,.22)}
 .help-btn:focus-visible,.help-close:focus-visible,.help-toc a:focus-visible{outline:2px solid #6ab0ff;outline-offset:2px}
 .help-modal{position:fixed;inset:0;z-index:700;background:var(--paper);display:none;flex-direction:column}
@@ -406,7 +423,7 @@ select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:v
 <div id="appwrap">
   <div id="topbar">
     <div class="logo">&#24339;&#36947;<span>&#35299;&#26512;</span><span class="logo-sub">&#20840;&#26041;&#20301;&#23550;&#24540;</span></div>
-    <div style="margin-left:auto;font-size:12px;color:rgba(255,255,255,.35)" id="topStatus">&#28310;&#20633;&#20013;...</div>
+    <div style="margin-left:auto;font-size:12px;color:rgba(255,255,255,.7)" id="topStatus">&#28310;&#20633;&#20013;...</div>
     <button class="help-btn" id="helpBtn" onclick="openHelp()" aria-haspopup="dialog">? 使い方</button>
   </div>
   <div class="user-bar" id="userBar">
@@ -506,13 +523,14 @@ select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:v
         <ol>
           <li>「解析」タブを開きます。</li>
           <li>「モデルを読み込んでいます」の表示が消えるまで待ちます。初回だけ時間がかかります。</li>
-          <li><span class="mk">1</span><b>「カメラを起動する」</b> を押します。</li>
+          <li>映像の枠の <b>「① 弓力を決める」</b> で、使っている弓の強さ（kg）に合わせてスライダーを動かします（今の値でよければ「決定」）。録画の前に必要です。</li>
+          <li><span class="mk">1</span><b>「② カメラを選んで起動」</b> で外カメラ・インカメラを選び、<b>「カメラを起動する」</b> を押します。</li>
           <li>カメラの許可を求められたら、<b>許可</b> を選びます。</li>
         </ol>
         <p>起動すると、画面のラベルが「デモ」から <b>「ライブ」</b> に変わります。撮影角度（正面・横・後方など）は自動で判定されます。</p>
         <p class="help-note">初回は必ずインターネットに接続して開いてください。モデルを一度読み込むと、以後はオフラインでも使えます。</p>
       </div>
-      <figure><img data-img="analyze" alt="起動前の解析画面。デモの骨格、カメラを起動するボタン、外カメラ・インカメラの選択、弓力のスライダーと決定ボタンが表示されている"><figcaption>起動前の解析画面</figcaption></figure>
+      <figure><img data-img="analyze" alt="起動前の解析画面。①弓力を決める（スライダーと決定ボタン）、②カメラを選んで起動（外カメラ・インカメラの選択とカメラを起動するボタン）、動画ファイルを解析のボタンが並んでいる"><figcaption>起動前の解析画面</figcaption></figure>
     </section>
 
     <section class="help-sec" id="help-s4">
@@ -524,7 +542,7 @@ select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:v
           <li><b>射法八節</b>：足踏・胴造・弓構・打起・引分・会・離れ・残身のうち、今どの動作かが光ります。</li>
           <li><span class="mk">3</span><b>力の方向（推定）</b>：押手・引手の力と、押手の下がり・左右手の高さ差を表示します。N（ニュートン）の値は実測ではなく、弓力設定と引き尺からの推定値です。</li>
           <li><b>姿勢指標・フィードバック</b>：肩の水平や弓手の肘の角度など、気になる点を文章で知らせます。</li>
-          <li><b>弓力設定</b>：使っている弓の強さ（kg）に合わせてスライダーを動かすと、推定値が実際に近づきます。</li>
+          <li><b>弓力</b>：カメラ起動後は録画ボタンのすぐ下に、選んだ弓力が1行で出ます。「変更」を押すとスライダーが開きます。弓の強さに合わせると、推定値が実際に近づきます。</li>
         </ul>
         <p class="help-note">評価の基準は暫定値です。点数は練習の目安として使ってください。</p>
       </div>
@@ -539,15 +557,15 @@ select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:v
           <li><span class="mk">1</span><b>録画開始</b>：押すと録画が始まり、もう一度押すと止まって保存されます。最長60秒で自動的に止まります。</li>
           <li><span class="mk">2</span><b>スナップ</b>：その瞬間の姿勢を1枚だけ記録します。</li>
           <li><span class="mk">3</span><b>自動録画</b>：一人で撮るときに便利です。押すと5秒のカウントダウンのあと待機し、<b>打起</b>で録画が始まり、<b>残身</b>で自動的に止まります。次の射も続けて待機します。</li>
-          <li><span class="mk">4</span><b>カメラ</b>：インカメラと外カメラを切り替えます（起動前は「カメラを起動する」の下で選べます。最初は外カメラです）。録画中は切り替えられません。インカメラの映像は、ほかのカメラアプリと同じように鏡のように左右反転して表示します（解析・採点と録画した動画は反転しません）。</li>
-          <li><span class="mk">5</span><b>弓力設定</b>：録画の前に、弓の強さを合わせておきます。弓力を選ぶまでは録画（自動録画を含む）を始められません。スライダーを動かすか、今の値でよければ「決定」を押してください。選んだ弓力は次回も使われます。</li>
+          <li><span class="mk">4</span><b>カメラ</b>：インカメラと外カメラを切り替えます（起動前は「② カメラを選んで起動」で選べます。最初は外カメラです）。録画中は切り替えられません。インカメラの映像は、ほかのカメラアプリと同じように鏡のように左右反転して表示します（解析・採点と録画した動画は反転しません）。</li>
+          <li><span class="mk">5</span><b>弓力</b>：録画の前に、弓の強さを合わせておきます。弓力を選ぶまでは録画（自動録画を含む）を始められません。まだ選んでいないときは、録画ボタンのすぐ下にスライダーが出ます。動かすか、今の値でよければ「決定」を押してください。選んだあとは「変更」で直せます。選んだ弓力は次回も使われます。</li>
           <li><span class="mk">6</span><b>広角</b>：全身が入らないときに押すと、ズームアウトや超広角カメラに切り替えます（端末が対応している場合）。もう一度押すと元に戻ります。対応していない端末では、離れる距離の目安が出ます。録画中・動画の解析中は使えません。</li>
           <li><span class="mk">7</span><b>人を選ぶ</b>：ほかの人が映っているときに、解析する人を頭から足元まで指でなぞって囲むと、その人だけを解析します。もう一度押すと解除します。カメラの切替・広角・動画の解析を始めたときも、選んだ範囲は自動で解除されます（映像が変わると、囲んだ位置が合わなくなるため）。</li>
         </ul>
         <p><b>🎞 動画ファイルを解析</b>：撮影済みの動画を読み込んで、録画と同じように採点・保存します（0.5倍速で再生しながら解析します）。セッション画面の「お手本データ」から <b>お手本動画を解析して登録</b> を選ぶと、そのままお手本になります。1人・1本の射が全身で映った動画が向いています。</p>
         <p class="help-note">計測できたフレームがない録画は、保存されません。全身が映っているか確認してから録画してください。</p>
       </div>
-      <figure><img data-img="rec2" alt="映像のすぐ下の操作ボタン（録画開始、スナップ、自動録画、カメラ切替、広角、人を選ぶ）と、下のほうにある弓力設定"><figcaption>録画のボタン</figcaption></figure>
+      <figure><img data-img="rec2" alt="映像のすぐ下の操作ボタン（録画開始、スナップ、自動録画、カメラ切替、広角、人を選ぶ）と、そのすぐ下の弓力"><figcaption>録画のボタン</figcaption></figure>
     </section>
 
     <section class="help-sec" id="help-s6">
@@ -622,7 +640,7 @@ select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:v
   <div id="content">
     <!-- &#35299;&#26512;&#12497;&#12493;&#12523; -->
     <div class="panel active" id="panel-analyze">
-      <div class="vwrap">
+      <div class="vwrap pre">
         <canvas class="bg" id="bgCanvas"></canvas>
         <video id="vid" autoplay playsinline muted></video>
         <!-- 解析する人を囲んで選ぶ（複数人が映るとき）。選んでいる間だけ表示 -->
@@ -643,17 +661,23 @@ select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:v
         <div id="framingHint" role="status" style="display:none;position:absolute;left:8px;right:8px;bottom:8px;z-index:10;padding:6px 10px;border-radius:8px;font-size:12px;background:rgba(139,26,26,.88);color:#fff"></div>
         <div class="vcenter" id="vcenter">
           <div class="vcenter-title" id="vcTitle">&#12514;&#12487;&#12523;&#12434;&#35501;&#12415;&#36796;&#12435;&#12391;&#12356;&#12414;&#12377;...</div>
-          <button class="btn primary" id="startBtn" onclick="startCamera()" disabled style="font-size:14px;padding:10px 20px">&#12459;&#12513;&#12521;&#12434;&#36215;&#21205;&#12377;&#12427;</button>
-          <div role="group" aria-label="使うカメラ" style="display:flex;gap:6px;justify-content:center;margin-top:8px">
-            <button class="ov-btn on" id="camPickEnv" onclick="pickFacing('environment')" aria-pressed="true">外カメラ</button>
-            <button class="ov-btn" id="camPickUser" onclick="pickFacing('user')" aria-pressed="false">インカメラ</button>
+          <div class="pre-step" id="preStepBow">
+            <div class="pre-step-h"><span class="pre-num" aria-hidden="true">1</span>弓力を決める <span class="pre-note">録画の前に必要</span></div>
+            <div class="pre-row">
+              <input type="range" id="bowStrengthPre" min="5" max="30" value="14" step="1" style="flex:1;min-width:0;accent-color:var(--blue)" oninput="updateBowStrength(this.value)" aria-label="弓力（kg）">
+              <span id="bowStrValPre" style="font-weight:700;min-width:3.5em">14kg</span>
+              <button class="btn sm" id="bowOkPre" onclick="confirmBow('bowStrengthPre')" style="display:none">決定</button>
+            </div>
           </div>
-          <label style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13px;color:#fff;background:rgba(15,20,25,.85);padding:4px 12px;border-radius:8px;position:relative;z-index:1">弓力
-            <input type="range" id="bowStrengthPre" min="5" max="30" value="14" step="1" style="width:140px;accent-color:var(--blue)" oninput="updateBowStrength(this.value)" aria-label="弓力（kg）">
-            <span id="bowStrValPre" style="font-weight:700;min-width:40px">14kg</span>
-          </label>
-          <button class="btn sm" id="bowOkPre" onclick="confirmBow('bowStrengthPre')" style="display:none;margin-top:6px">この弓力で決定（録画の前に必要）</button>
-          <button class="btn sm" id="fileBtn" onclick="pickVideoFile(false)" disabled style="margin-top:10px">🎞 動画ファイルを解析</button>
+          <div class="pre-step">
+            <div class="pre-step-h"><span class="pre-num" aria-hidden="true">2</span>カメラを選んで起動</div>
+            <div class="pre-row" role="group" aria-label="使うカメラ">
+              <button class="ov-btn on" id="camPickEnv" onclick="pickFacing('environment')" aria-pressed="true">外カメラ</button>
+              <button class="ov-btn" id="camPickUser" onclick="pickFacing('user')" aria-pressed="false">インカメラ</button>
+            </div>
+            <button class="btn primary" id="startBtn" onclick="startCamera()" disabled style="font-size:14px;padding:10px 20px;width:100%;justify-content:center;text-align:center">&#12459;&#12513;&#12521;&#12434;&#36215;&#21205;&#12377;&#12427;</button>
+          </div>
+          <button class="btn sm" id="fileBtn" onclick="pickVideoFile(false)" disabled>🎞 動画ファイルを解析</button>
         </div>
       </div>
       <div class="ov-row" id="ovRow" style="display:none">
@@ -683,6 +707,38 @@ select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:v
             <div class="prog-track"><div class="prog-fill" id="recBar" style="width:0%;background:var(--red)"></div></div>
           </div>
         </div>
+        <!-- 弓力の設定はここ1か所（カメラ起動前は映像枠の「①弓力を決める」を使い、このカードは隠す）。
+             選んだあとは1行の表示だけにして、「変更」で開く -->
+        <div class="card" id="bowSettingCard" style="display:none">
+          <div style="display:flex;align-items:center;gap:8px">
+            <span class="card-head" style="margin:0">弓力</span>
+            <span style="font-size:13px;color:var(--ink3)" id="bowStrengthLbl">未選択</span>
+            <button class="btn sm" id="bowEditBtn" onclick="toggleBowEdit(true)" style="margin-left:auto;display:none">変更</button>
+          </div>
+          <div id="bowEdit" style="margin-top:6px">
+            <div style="display:flex;align-items:center;gap:8px">
+              <input type="range" id="bowStrength" min="5" max="30" value="14" step="1"
+                style="flex:1;accent-color:var(--blue)" aria-label="弓力（kg）"
+                oninput="updateBowStrength(this.value)">
+              <span style="font-size:13px;font-weight:700;color:var(--blue);min-width:3.5em" id="bowStrVal">14kg</span>
+              <button class="btn sm" id="bowOk" onclick="confirmBow('bowStrength')" style="display:none">決定</button>
+            </div>
+            <div style="font-size:12px;color:var(--ink3);margin-top:4px">目安：初心者5〜10kg　一般14〜18kg　上級20kg以上</div>
+          </div>
+        </div>
+        <details class="card" id="shootTips">
+          <summary style="font-size:12px;font-weight:700;cursor:pointer">撮影のコツ（精度が大きく変わります）</summary>
+          <ul style="font-size:12px;color:var(--ink3);margin:8px 0 0 18px;line-height:1.7">
+            <li>スマホは三脚などで固定し、腰〜胸の高さに置く</li>
+            <li>頭から足元まで全身が入る距離（画面の高さの6〜9割）に立つ。入らないときは「🔭 広角」を押す（端末が対応していれば広角になる）</li>
+            <li>ほかの人が映るときは「🎯 人を選ぶ」で解析する人を囲む</li>
+            <li>同じ位置・同じ角度で毎回撮ると、過去の射と比べやすい</li>
+            <li>明るい場所で、背景と区別できる服装にする</li>
+            <li>一人で撮るときは「自動録画」を使うと、打起で録画が始まり、残身で止まる。開始は「ピピッ」、保存は「ピー」と音で知らせる（Androidは振動も）</li>
+            <li>スマホは縦向きで撮ると全身が大きく映る。カメラ起動中は画面が自動で消えない</li>
+            <li>ブラウザのメニューから「ホーム画面に追加」すると、アプリのように全画面で使える</li>
+          </ul>
+        </details>
         <div id="scorePhaseRow" style="display:grid;grid-template-columns:auto 1fr;gap:10px">
           <div class="card" style="display:flex;align-items:center;gap:10px;padding:10px 14px">
             <svg width="52" height="52" viewBox="0 0 52 52">
@@ -707,40 +763,16 @@ select{width:100%;padding:6px 8px;border:1px solid var(--paper3);border-radius:v
           <div class="fbar"><div class="flb"><span id="f2lbl">引手(推定)</span><span id="vq">&#8211;</span></div><div class="ftrack"><div class="ffill" id="fq" style="width:0%;background:var(--blue)"></div></div></div>
           <div class="fbar"><div class="flb"><span id="f3lbl">押手の下がり</span><span id="vd" class="c-warn">&#8211;</span></div><div class="ftrack"><div class="ffill" id="fd" style="width:0%;background:var(--amber)"></div></div></div>
           <div class="fbar"><div class="flb"><span id="f4lbl">左右手の高さ差</span><span id="vs">&#8211;</span></div><div class="ftrack"><div class="ffill" id="fs" style="width:0%;background:var(--green)"></div></div></div>
-          <div style="font-size:11px;color:var(--ink3);margin-top:4px">※ 押手・引手のNは実測ではなく「弓力設定 × 引き尺比」からの推定値です。下がり・高さ差は肩幅に対する%の指数です。</div>
+          <div style="font-size:12px;color:var(--ink3);margin-top:4px">※ 押手・引手のNは実測ではなく「弓力設定 × 引き尺比」からの推定値です。下がり・高さ差は肩幅に対する%の指数です。</div>
         </div>
         <div class="card">
           <div class="card-head">&#23039;&#21218;&#25351;&#27161; <span id="postureAngleLbl" style="font-size:12px;color:var(--blue);font-weight:400"></span></div>
-          <div style="font-size:11px;color:var(--ink3);margin-bottom:4px">※ 評価基準は暫定値（未較正）です。ライブのスコアは今いる節の基準、保存した射のスコアは射全体（会を最も重く）で算出します。</div>
+          <div style="font-size:12px;color:var(--ink3);margin-bottom:4px">※ 評価基準は暫定値（未較正）です。ライブのスコアは今いる節の基準、保存した射のスコアは射全体（会を最も重く）で算出します。</div>
           <div id="postureMetrics"><div class="mrow"><span class="mlb">&#12459;&#12513;&#12521;&#12434;&#36215;&#21205;&#12375;&#12390;&#12367;&#12384;&#12373;&#12356;</span></div></div>
         </div>
         <div class="card">
           <div class="card-head">&#12501;&#12451;&#12540;&#12489;&#12496;&#12483;&#12463;</div>
           <div id="fbList"><div class="fb-item"><div class="dot warn"></div><div><div class="fb-text">&#12459;&#12513;&#12521;&#12434;&#36215;&#21205;&#12377;&#12427;&#12392;&#25774;&#24433;&#35282;&#24230;&#12434;&#33258;&#21205;&#26908;&#20986;&#12375;&#12390;&#35299;&#26512;&#12375;&#12414;&#12377;</div></div></div></div>
-        </div>
-        <details class="card" id="shootTips">
-          <summary style="font-size:12px;font-weight:700;cursor:pointer">撮影のコツ（精度が大きく変わります）</summary>
-          <ul style="font-size:12px;color:var(--ink3);margin:8px 0 0 18px;line-height:1.7">
-            <li>スマホは三脚などで固定し、腰〜胸の高さに置く</li>
-            <li>頭から足元まで全身が入る距離（画面の高さの6〜9割）に立つ。入らないときは「🔭 広角」を押す（端末が対応していれば広角になる）</li>
-            <li>ほかの人が映るときは「🎯 人を選ぶ」で解析する人を囲む</li>
-            <li>同じ位置・同じ角度で毎回撮ると、過去の射と比べやすい</li>
-            <li>明るい場所で、背景と区別できる服装にする</li>
-            <li>一人で撮るときは「自動録画」を使うと、打起で録画が始まり、残身で止まる。開始は「ピピッ」、保存は「ピー」と音で知らせる（Androidは振動も）</li>
-            <li>スマホは縦向きで撮ると全身が大きく映る。カメラ起動中は画面が自動で消えない</li>
-            <li>ブラウザのメニューから「ホーム画面に追加」すると、アプリのように全画面で使える</li>
-          </ul>
-        </details>
-        <div class="card" id="bowSettingCard">
-          <div class="card-head">&#24375;&#35373;&#23450; <span style="font-size:12px;color:var(--ink3);font-weight:400" id="bowStrengthLbl">&#26410;&#35373;&#23450;</span></div>
-          <div style="display:flex;align-items:center;gap:8px">
-            <input type="range" id="bowStrength" min="5" max="30" value="14" step="1"
-              style="flex:1;accent-color:var(--blue)"
-              oninput="updateBowStrength(this.value)">
-            <span style="font-size:13px;font-weight:700;color:var(--blue);min-width:40px" id="bowStrVal">14kg</span>
-            <button class="btn sm" id="bowOk" onclick="confirmBow('bowStrength')" style="display:none">決定</button>
-          </div>
-          <div style="font-size:12px;color:var(--ink3);margin-top:4px">&#30952;&#20363;&#65306;&#21021;&#24515;&#32773;5&#65374;10kg&#12288;&#19968;&#33324;14&#65374;18kg&#12288;&#19978;&#32026;20kg&#20197;&#19978;</div>
         </div>
       </div><!-- /ls-right-col -->
     </div>
@@ -1367,8 +1399,8 @@ async function switchUser(id){
   setTimeout(()=>document.getElementById('topStatus').textContent=sessions.length+'件読込済',2000);
 }
 
-let bowStrengthKg=14,bowChosen=false;
-// 弓力はカメラ起動前の画面と下の設定カードの両方で変えられる。値は端末に覚えておき、次回も使う
+let bowStrengthKg=14,bowChosen=false,bowEditing=false;
+// 弓力は、カメラ起動前は映像枠の「①弓力を決める」、起動後は録画ボタンの下のカードで変える（同時に出るのはどちらか1つ）。値は端末に覚えておき、次回も使う
 // 弓力は押手・引手の推定N（ニュートン）の元になるため、選ぶまで録画を始められない（既定の14kgのまま記録されるのを防ぐ）。
 // スライダーを動かすか「決定」を押すと選んだことになる（14kgのままでよい人は「決定」を押す）
 function updateBowStrength(v){
@@ -1382,10 +1414,20 @@ function refreshBowUi(){
   const v=bowStrengthKg,t=bowChosen?v+'kg':'未選択';
   document.getElementById('bowStrVal').textContent=t;
   const pv=document.getElementById('bowStrValPre');if(pv)pv.textContent=t;
-  document.getElementById('bowStrengthLbl').textContent=bowChosen?v+'kg設定済':'未選択（録画の前に選んでください）';
-  ['bowOk','bowOkPre'].forEach(id=>{const b=document.getElementById(id);if(b)b.style.display=bowChosen?'none':'';});
+  document.getElementById('bowStrengthLbl').textContent=bowChosen?v+'kg':'未選択（録画の前に選んでください）';
+  const open=!bowChosen||bowEditing,show=(id,on)=>{const b=document.getElementById(id);if(b)b.style.display=on?'':'none';};
+  show('bowEdit',open);show('bowOk',open);show('bowEditBtn',!open);show('bowOkPre',!bowChosen);
+  // 未選択のうちはつまみを灰色にする（真ん中にあっても「選んでいない」と分かるように）
+  ['bowStrength','bowStrengthPre'].forEach(id=>{const e=document.getElementById(id);if(e)e.classList.toggle('unset',!bowChosen);});
+  const st=document.getElementById('preStepBow');if(st)st.classList.toggle('done',bowChosen);
 }
-function confirmBow(id){const e=document.getElementById(id);updateBowStrength(e?e.value:bowStrengthKg);toast('弓力を'+bowStrengthKg+'kgにしました','ok');}
+function toggleBowEdit(on){bowEditing=on;refreshBowUi();}
+function confirmBow(id){const e=document.getElementById(id);bowEditing=false;updateBowStrength(e?e.value:bowStrengthKg);toast('弓力を'+bowStrengthKg+'kgにしました','ok');}
+// カメラ起動前の表示（映像枠の操作パネル）と、起動後の表示（録画ボタン・弓力カード）を切り替える
+function setPreState(on){
+  const w=document.querySelector('.vwrap');if(w)w.classList.toggle('pre',on);
+  const c=document.getElementById('bowSettingCard');if(c)c.style.display=on?'none':'';
+}
 // 録画（手動・自動）を始める前に呼ぶ。弓力を選んでいなければ案内して止める
 function requireBow(){
   if(bowChosen)return true;
@@ -1934,7 +1976,7 @@ async function startCamera(keepRoi){
     setMirror((tf||camFacing)==='user');
     vid.srcObject=stream;await new Promise(r=>vid.onloadedmetadata=r);vid.play();
     fitVideoBox();vid.onresize=fitVideoBox; // 端末を回して映像の縦横が変わったときも合わせる
-    document.getElementById('vcenter').style.display='none';
+    document.getElementById('vcenter').style.display='none';setPreState(false);
     document.getElementById('ovRow').style.display='flex';
     document.getElementById('recControls').style.display='flex';
     document.getElementById('vlbl').textContent='ライブ';
@@ -1976,7 +2018,7 @@ async function startCamera(keepRoi){
 // 動画ファイルの解析が終わったら、起動前の画面（カメラを起動するボタン）に戻す。
 // 以前は録画ボタンだけが残り、押すと「カメラを起動してから」と出て、カメラに戻るにはカメラ切替を2回押すしかなかった
 function showCameraPrompt(title){
-  const vc=document.getElementById('vcenter');if(vc)vc.style.display='';
+  const vc=document.getElementById('vcenter');if(vc)vc.style.display='';setPreState(true);
   const t=document.getElementById('vcTitle');if(t)t.textContent=title;
   ['ovRow','recControls'].forEach(id=>{const el=document.getElementById(id);if(el)el.style.display='none';});
   const lbl=document.getElementById('vlbl');if(lbl){lbl.textContent='停止中';lbl.className='vlbl';}
@@ -2431,7 +2473,7 @@ async function analyzeVideoFile(file,asRef){
   vid.onloadedmetadata=null;
   await fixDuration(vid);
   fitVideoBox();vid.onresize=fitVideoBox;stopDemo();
-  document.getElementById('vcenter').style.display='none';
+  document.getElementById('vcenter').style.display='none';setPreState(false);
   document.getElementById('ovRow').style.display='flex';
   document.getElementById('recControls').style.display='flex';
   const lbl=document.getElementById('vlbl');lbl.textContent='動画';lbl.className='vlbl live';
